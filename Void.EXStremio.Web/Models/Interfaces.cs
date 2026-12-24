@@ -24,11 +24,6 @@ namespace Void.EXStremio.Web.Models {
         Task<string> GetKinopoiskIdAsync(ExtendedMeta meta);
     }
 
-    interface ICustomIdProvider {
-        bool CanGetCustomId(ExtendedMeta meta);
-        Task<CustomIdResult[]> GetCustomIds(ExtendedMeta meta);
-    }
-
     interface IMediaProvider {
         string ServiceName { get; }
 
@@ -41,11 +36,5 @@ namespace Void.EXStremio.Web.Models {
     interface IProxifiedMediaProvider : IMediaProvider {
         bool CanHandleUri(string uri);
         string ToAbsoluteUri(string baseUri, string relativeUri);
-    }
-
-    interface IInitializableProvider {
-        bool IsInitialized { get; }
-        bool IsReady { get; }
-        Task Initialize();
     }
 }

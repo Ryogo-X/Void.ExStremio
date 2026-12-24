@@ -41,7 +41,6 @@ namespace Void.EXStremio.Web.Services {
             if (matches.Count > 0) {
                 // relative uris are resolved against the playlist uri by the provider that knows the cdn
                 var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()
-                    .Where(x => x is not IInitializableProvider || ((IInitializableProvider)x).IsInitialized)
                     .OfType<IProxifiedMediaProvider>()
                     .FirstOrDefault(x => x.CanHandleUri(uriString));
 

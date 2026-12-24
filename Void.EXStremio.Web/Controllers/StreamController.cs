@@ -51,7 +51,6 @@ namespace Void.EXStremio.Web.Controllers {
                 meta = await metaEnricher.GetEnrichedMetaAsync(type, id, ids);
                 if (meta != null) {
                     meta.KpId = ids.FirstOrDefault(x => x.StartsWith("kp"));
-                    ids.AddRange(await idResolver.GetCustomIdsAsync(id, meta));
                 }
             }
 

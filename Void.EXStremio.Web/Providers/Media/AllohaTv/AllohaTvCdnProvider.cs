@@ -18,7 +18,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         }
     }
 
-    class AllohaTvCdnProvider : MediaProviderBase, IKinopoiskIdProvider, IMediaProvider, IInitializableProvider {
+    class AllohaTvCdnProvider : MediaProviderBase, IKinopoiskIdProvider, IMediaProvider {
         const string PREFIX = "kp";
 
         // apbugall v2 bearer - authorizes the search api, the player page and the edge cdn
@@ -60,15 +60,6 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             CACHE_KEY_API_SEARCH = $"{ServiceName}:API:SEARCH:KP:[id]";
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[translation]:[se]";
             CACHE_KEY_PLAYLIST = $"{ServiceName}:PLAYLIST:[uri]:[quality]";
-        }
-
-        public bool IsInitialized { get; private set; }
-        public bool IsReady => IsInitialized;
-
-        public Task Initialize() {
-            // the programmatic borth path needs no warm-up; the cdp fallback discovers edge on demand
-            IsInitialized = true;
-            return Task.CompletedTask;
         }
 
         #region IKinopoiskIdProvider

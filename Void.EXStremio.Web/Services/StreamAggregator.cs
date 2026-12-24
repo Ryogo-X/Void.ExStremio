@@ -15,23 +15,9 @@ namespace Void.EXStremio.Web.Services {
         }
 
         public async Task<List<MediaStream>> GetStreamsAsync(HttpRequest request, IReadOnlyList<string> ids, int? season, int? episode, ExtendedMeta meta) {
-            var uninitialized = serviceProvider.GetServices<IMediaProvider>()
-                .Where(x => x is IInitializableProvider)
-                .Select(x => (IInitializableProvider)x)
-                .Where(x => !x.IsInitialized);
-            await Parallel.ForEachAsync(uninitialized, async (x, _) => {
-                try {
-                    await x.Initialize();
-                } catch (Exception ex) {
-                    logger.LogError(ex, $"Failed to initialize provider {x.GetType().Name}");
-                }
-            });
-
             var streams = new List<MediaStream>();
             var streamProviders = serviceProvider.GetServices<IMediaProvider>();
             await Parallel.ForEachAsync(streamProviders, async (streamProvider, token) => {
-                if (streamProvider is IInitializableProvider initializableProvider && !initializableProvider.IsReady) { return; }
-
                 foreach (var id in ids) {
                     if (!streamProvider.CanGetStreams(id)) { continue; }
 

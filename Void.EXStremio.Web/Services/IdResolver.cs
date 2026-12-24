@@ -10,7 +10,6 @@ namespace Void.EXStremio.Web.Services {
         readonly ILogger<IdResolver> logger;
 
         readonly string CACHE_KEY_ID_MAPPING;
-        readonly string CACHE_KEY_CUSTOM_IDS;
 
         public IdResolver(IServiceProvider serviceProvider, IMemoryCache cache, ILogger<IdResolver> logger) {
             this.serviceProvider = serviceProvider;
@@ -18,7 +17,6 @@ namespace Void.EXStremio.Web.Services {
             this.logger = logger;
 
             CACHE_KEY_ID_MAPPING = "MAPPINGS:[type]:[id]";
-            CACHE_KEY_CUSTOM_IDS = "CUSTOM:[provider]:[id]";
         }
 
         public async Task<string?> GetKinopoiskIdAsync(string imdbId) {
@@ -49,37 +47,6 @@ namespace Void.EXStremio.Web.Services {
             }
 
             return string.IsNullOrWhiteSpace(kpId) ? null : kpId;
-        }
-
-        public async Task<IReadOnlyList<string>> GetCustomIdsAsync(string imdbId, ExtendedMeta meta) {
-            var ids = new List<string>();
-            var providers = serviceProvider.GetServices<ICustomIdProvider>();
-            await Parallel.ForEachAsync(providers, async (provider, token) => {
-                var ckCustom = CACHE_KEY_CUSTOM_IDS
-                    .Replace("[provider]", provider.GetType().Name)
-                    .Replace("[id]", imdbId);
-                var customIds = cache.TryGetValue<CustomIdResult[]>(ckCustom, out var cached) ? cached : null;
-                if (customIds == null) {
-                    try {
-                        customIds = await provider.GetCustomIds(meta);
-                    } catch (Exception ex) {
-                        logger.LogError($"{provider.GetType().Name} error retrieving custom ids.\n{ex}");
-                    }
-                    customIds ??= [];
-
-                    if (customIds.FirstOrDefault()?.Expiration.HasValue != true) {
-                        cache.Set(ckCustom, customIds, DateTimeOffset.Now.AddHours(8));
-                    } else {
-                        cache.Set(ckCustom, customIds, customIds.First().Expiration.Value);
-                    }
-                }
-
-                lock (ids) {
-                    ids.AddRange(customIds.Select(x => x.Id));
-                }
-            });
-
-            return ids;
         }
     }
 }

@@ -6,7 +6,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Providers.Media {
-    class VeoveoCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider, IInitializableProvider {
+    class VeoveoCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider {
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
@@ -33,15 +33,6 @@ namespace Void.EXStremio.Web.Providers.Media {
             this.logger = logger;
 
             CACHE_KEY_ID = $"{ServiceName}:ID:[ID]";
-        }
-
-        public bool IsInitialized { get; private set; }
-        public bool IsReady => IsInitialized;
-
-        public Task Initialize() {
-            // content ids are resolved per request; nothing to warm up
-            IsInitialized = true;
-            return Task.CompletedTask;
         }
 
         public bool CanGetStreams(string id) {
