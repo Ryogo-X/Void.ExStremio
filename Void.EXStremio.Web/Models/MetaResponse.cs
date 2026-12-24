@@ -171,10 +171,10 @@ namespace Void.EXStremio.Web.Models {
         public double Stremio { get; set; }
 
         [JsonPropertyName("stremio_lib")]
-        public long StremioLib { get; set; }
+        public double StremioLib { get; set; }
 
         [JsonPropertyName("trakt")]
-        public long Trakt { get; set; }
+        public double Trakt { get; set; }
     }
 
     public partial class TrailerStream {

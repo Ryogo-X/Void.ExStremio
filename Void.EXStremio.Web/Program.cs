@@ -106,11 +106,6 @@ namespace Void.EXStremio.Web {
                 logger?.LogWarning("[INIT] TMDB provider not initialized - api key is missing.");
             }
 
-            //serviceCollection.AddSingleton<IAdditionalMetadataProvider, ImdbMetaProvider>();
-            //serviceCollection.AddHttpClient(ImdbMetaProvider.HTTP_CLIENT_KEY, httpClient => {
-            //    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ru-RU,ru;q=0.5");
-            //});
-
             serviceCollection.AddSingleton<IAdditionalMetadataProvider, KinopoiskMetaProvider>();
 
             // ICatalogProvider
