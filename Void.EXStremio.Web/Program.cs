@@ -10,14 +10,8 @@ using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
-using Void.EXStremio.Web.Providers.Media.Ashdi;
-using Void.EXStremio.Web.Providers.Media.CdnMovies;
-using Void.EXStremio.Web.Providers.Media.Collaps;
-using Void.EXStremio.Web.Providers.Media.HdRezka;
-using Void.EXStremio.Web.Providers.Media.Hdvb;
-using Void.EXStremio.Web.Providers.Media.Kodik;
-using Void.EXStremio.Web.Providers.Media.Lampa;
-using Void.EXStremio.Web.Providers.Media.VideoCdn;
+
+
 using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Web {
@@ -117,114 +111,20 @@ namespace Void.EXStremio.Web {
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
             });
 
-            var videoCdnApiKey = Environment.GetEnvironmentVariable(VideoCdnConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(videoCdnApiKey)) {
-                serviceCollection.AddSingleton(_ => new VideoCdnConfig(videoCdnApiKey));
-                serviceCollection.AddSingleton<IKinopoiskIdProvider, VideoCdnProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, VideoCdnProvider>();
-            } else {
-                logger?.LogWarning("[INIT] VideoCDN provider not initialized - api key is missing.");
-            }
-
             var allohaTvApiKey = Environment.GetEnvironmentVariable(AllohaTvConfig.CONFIG_API_KEY);
             if (!string.IsNullOrEmpty(allohaTvApiKey)) {
                 serviceCollection.AddSingleton(_ => new AllohaTvConfig(allohaTvApiKey));
                 serviceCollection.AddSingleton<IKinopoiskIdProvider, AllohaTvCdnProvider>();
+                serviceCollection.AddSingleton<IMediaProvider, AllohaTvCdnProvider>();
+                serviceCollection.AddHttpClient(nameof(AllohaTvCdnProvider), httpClient => {
+                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
+                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
+                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
+                    AllowAutoRedirect = true,
+                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+                });
             } else {
                 logger?.LogWarning("[INIT] AllohaTv provider not initialized - api key is missing.");
-            }
-
-            var collapsApiKey = Environment.GetEnvironmentVariable(CollapsConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(collapsApiKey)) {
-                serviceCollection.AddSingleton(_ => new CollapsConfig(collapsApiKey));
-                serviceCollection.AddSingleton<IMediaProvider, CollapsCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(CollapsCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                logger?.LogWarning("[INIT] Collaps provider not initialized - api key is missing.");
-            }
-
-            var hdvbApiKey = Environment.GetEnvironmentVariable(HdvbConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(hdvbApiKey)) {
-                serviceCollection.AddSingleton(_ => new HdvbConfig(hdvbApiKey));
-                serviceCollection.AddSingleton<IMediaProvider, HdvbCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(HdvbCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                    httpClient.DefaultRequestHeaders.Referrer = new Uri("https://kinomix.web.app/");
-                    // http://flicksbar.mom/
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                logger?.LogWarning("[INIT] HDVB provider not initialized - api key is missing.");
-            }
-
-            var hdrHostUrl = Environment.GetEnvironmentVariable(HdRezkaConfig.CONFIG_HOST_URL_KEY);
-            var hdrUser = Environment.GetEnvironmentVariable(HdRezkaConfig.CONFIG_USER_KEY);
-            var hdrPassword = Environment.GetEnvironmentVariable(HdRezkaConfig.CONFIG_PASSWORD_KEY);
-            if (Uri.TryCreate(hdrHostUrl, UriKind.Absolute, out var hostUri)) {
-                serviceCollection.AddSingleton(_ => new HdRezkaConfig(hostUri, hdrUser, hdrPassword));
-                serviceCollection.AddSingleton<ICustomIdProvider, HdRezkaCdnProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, HdRezkaCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(HdRezkaCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AutomaticDecompression = DecompressionMethods.All,
-                    UseCookies = false,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                logger?.LogWarning("[INIT] HdRezka provider not initialized - api key is missing.");
-            }
-
-            var cdnMoviesApiKey = Environment.GetEnvironmentVariable(CdnMoviesConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(cdnMoviesApiKey)) {
-                serviceCollection.AddSingleton(_ => new CdnMoviesConfig(cdnMoviesApiKey));
-                serviceCollection.AddSingleton<IKinopoiskIdProvider, CdnMoviesCdnProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, CdnMoviesCdnProvider>();
-            } else {
-                logger?.LogWarning("[INIT] CdnMovies provider not initialized - api key is missing.");
-            }
-
-            var kodikApiKey = Environment.GetEnvironmentVariable(KodikConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(kodikApiKey)) {
-                serviceCollection.AddSingleton(_ => new KodikConfig(kodikApiKey));
-                serviceCollection.AddSingleton<IKinopoiskIdProvider, KodikCdnProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, KodikCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(KodikCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                    httpClient.DefaultRequestHeaders.Referrer = new Uri("https://kinomix.web.app/");
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                logger?.LogWarning("[INIT] KODIK provider not initialized - api key is missing.");
-            }
-
-            var ashdiApiKey = Environment.GetEnvironmentVariable(AshdiConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(videoCdnApiKey)) {
-                serviceCollection.AddSingleton(_ => new AshdiConfig(ashdiApiKey));
-                serviceCollection.AddSingleton<IKinopoiskIdProvider, AshdiCdnProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, AshdiCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(AshdiCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                logger?.LogWarning("[INIT] Ashdi provider not initialized - api key is missing.");
             }
 
 
@@ -239,32 +139,6 @@ namespace Void.EXStremio.Web {
                     AllowAutoRedirect = true,
                     ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
                 });
-            }
-
-            // KinoBD
-            {
-                serviceCollection.AddSingleton<IMediaProvider, KinoBdCdnProvider>();               
-            }
-
-            // Lampa
-            {
-                serviceCollection.AddHttpClient(nameof(LampaMediaProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                    httpClient.Timeout = TimeSpan.FromSeconds(15);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-
-                //serviceCollection.AddSingleton<IMediaProvider, LampaBwaProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, LampaAkterBlackProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, LampaFreeProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, LampaPrismaProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, LampaAkterBlack2Provider>();
-
-                //serviceCollection.AddSingleton<IMediaProvider, LampaCubProvider>();
-                //serviceCollection.AddSingleton<IMediaProvider, LampaShowyProvider>();
             }
 
             serviceCollection.AddHttpClient("proxy", httpClient => {

@@ -47,6 +47,10 @@ namespace Void.EXStremio.Web.Providers.Media {
             var cacheKey = CACHE_KEY_ID.Replace("[ID]", id);
 
             var client = httpClientFactory.CreateClient(nameof(VeoveoCdnProvider));
+            // the iframe endpoint only serves the content-id shell when the veoveo.io referer is present
+            client.DefaultRequestHeaders.Referrer = new Uri("https://veoveo.io/");
+            // the kp query param expects the bare numeric id (kp447301 -> 447301)
+            var apiId = id.StartsWith(kpPrefix) ? id.Substring(kpPrefix.Length) : id;
             string baseUri = null;
             if (id.StartsWith(imdbPrefix)) {
                 baseUri = imdbBaseUri;
@@ -60,7 +64,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             var contentId = cache.Get <string>(cacheKey);
             HttpResponseMessage response = null;
             if (string.IsNullOrWhiteSpace(contentId)) {
-                response = await client.GetAsync(baseUri.Replace("[ID]", id));
+                response = await client.GetAsync(baseUri.Replace("[ID]", apiId));
                 if (!response.IsSuccessStatusCode) {
                     logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
 
@@ -86,10 +90,11 @@ namespace Void.EXStremio.Web.Providers.Media {
                 return await Task.FromResult(new MediaStream[0]);
             }
 
-            var episodeItems = await response.Content.ReadFromJsonAsync<EpisodeItem[]>();
+            var episodeJson = await response.Content.ReadAsStringAsync();
+            var episodeItems = await JsonSerializerExt.DeserializeAsync<EpisodeItem[]>(episodeJson);
             EpisodeItem item = null;
             if (season.HasValue && episode.HasValue) {
-                item = episodeItems.FirstOrDefault(x => x.Season.Order == season && x.Order == episode);
+                item = episodeItems.FirstOrDefault(x => x.Season?.Order == season && x.Order == episode);
             } else {
                 item = episodeItems.FirstOrDefault();
             }
@@ -100,19 +105,26 @@ namespace Void.EXStremio.Web.Providers.Media {
                 return await Task.FromResult(new MediaStream[0]);
             }
 
+            // movies have a null master path - the file lives in the first episode variant
+            var url = item.m3u8MasterFilePath;
+            if (string.IsNullOrWhiteSpace(url) || (url.EndsWith(".mp4") && item.EpisodeVariants?.FirstOrDefault()?.Filepath?.EndsWith(".m3u8") == true)) {
+                url = item.EpisodeVariants?.FirstOrDefault()?.Filepath;
+            }
+            if (string.IsNullOrWhiteSpace(url)) {
+                logger.LogError($"VeoVeoCdnProvider: Failed to get stream url for content-id {contentId}.");
+
+                return await Task.FromResult(new MediaStream[0]);
+            }
+
             var stream = new MediaStream();
             stream.ProviderName = ServiceName;
             stream.Name = $"[{ServiceName}]";
             stream.Title = item.Title;
-            stream.Url = item.m3u8MasterFilePath;
-            if (item.m3u8MasterFilePath.EndsWith(".mp4") && item.EpisodeVariants?.First().Filepath?.EndsWith(".m3u8") == true) {
-                stream.Url = item.EpisodeVariants[0].Filepath;
-            }
             if (string.IsNullOrWhiteSpace(stream.Title) && meta != null) {
                 stream.Title = meta.Name;
             }
 
-            stream.Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(stream.Url));
+            stream.Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url));
 
             return await Task.FromResult(new MediaStream[] { stream });
         }
@@ -152,8 +164,8 @@ namespace Void.EXStremio.Web.Providers.Media {
             public SeasonInfo Season { get; set; }
             public object WatchedAt { get; set; }
             public object WatchProgress { get; set; }
-            public bool IsCompleted { get; set; }
-            public double UploadDate { get; set; }
+            public bool? IsCompleted { get; set; }
+            public double? UploadDate { get; set; }
             public List<EpisodeVariant> EpisodeVariants { get; set; }
         }
 
