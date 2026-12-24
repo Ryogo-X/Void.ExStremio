@@ -7,14 +7,16 @@ namespace Void.EXStremio.Web.Services {
     public class MetaEnricher {
         readonly IServiceProvider serviceProvider;
         readonly IMemoryCache cache;
+        readonly ProviderCircuitBreaker circuitBreaker;
         readonly ILogger<MetaEnricher> logger;
 
         readonly string CACHE_KEY_BASE_META;
         readonly string CACHE_KEY_ENRICHED_META;
 
-        public MetaEnricher(IServiceProvider serviceProvider, IMemoryCache cache, ILogger<MetaEnricher> logger) {
+        public MetaEnricher(IServiceProvider serviceProvider, IMemoryCache cache, ProviderCircuitBreaker circuitBreaker, ILogger<MetaEnricher> logger) {
             this.serviceProvider = serviceProvider;
             this.cache = cache;
+            this.circuitBreaker = circuitBreaker;
             this.logger = logger;
 
             CACHE_KEY_BASE_META = "META:IMDB:[imdb]";
@@ -51,18 +53,26 @@ namespace Void.EXStremio.Web.Services {
 
             var providers = serviceProvider.GetServices<IAdditionalMetadataProvider>();
             await Parallel.ForEachAsync(providers, cancellationToken, async (provider, token) => {
+                var providerName = provider.GetType().Name;
+                if (!circuitBreaker.IsAvailable(providerName)) {
+                    logger.LogDebug("{ProviderName} circuit open - skipping enrichment", providerName);
+                    return;
+                }
+
                 foreach (var id in ids) {
                     try {
                         if (!provider.CanGetAdditionalMetadata(id)) { continue; }
 
                         var extMeta = await provider.GetAdditionalMetadataAsync(type, id, token);
+                        circuitBreaker.RecordSuccess(providerName);
                         if (extMeta == null) { continue; }
 
                         lock (meta) {
                             meta.Extend(extMeta);
                         }
                     } catch (Exception ex) {
-                        logger.LogError($"{provider.GetType().Name} error retrieving extended meta for id: {id}.\n{ex}");
+                        circuitBreaker.RecordFailure(providerName);
+                        logger.LogError($"{providerName} error retrieving extended meta for id: {id}.\n{ex}");
                     }
                 }
             });

@@ -6,10 +6,12 @@ namespace Void.EXStremio.Web.Services {
     // absolutizes and sorts the results.
     public class StreamAggregator {
         readonly IServiceProvider serviceProvider;
+        readonly ProviderCircuitBreaker circuitBreaker;
         readonly ILogger<StreamAggregator> logger;
 
-        public StreamAggregator(IServiceProvider serviceProvider, ILogger<StreamAggregator> logger) {
+        public StreamAggregator(IServiceProvider serviceProvider, ProviderCircuitBreaker circuitBreaker, ILogger<StreamAggregator> logger) {
             this.serviceProvider = serviceProvider;
+            this.circuitBreaker = circuitBreaker;
             this.logger = logger;
         }
 
@@ -17,11 +19,18 @@ namespace Void.EXStremio.Web.Services {
             var streams = new List<MediaStream>();
             var streamProviders = serviceProvider.GetServices<IMediaProvider>();
             await Parallel.ForEachAsync(streamProviders, cancellationToken, async (streamProvider, token) => {
+                var providerName = streamProvider.GetType().Name;
+                if (!circuitBreaker.IsAvailable(providerName)) {
+                    logger.LogDebug("{ProviderName} circuit open - skipping", providerName);
+                    return;
+                }
+
                 foreach (var id in ids) {
                     if (!streamProvider.CanGetStreams(id)) { continue; }
 
                     try {
                         var newStreams = await streamProvider.GetStreams(id, season, episode, meta, token);
+                        circuitBreaker.RecordSuccess(providerName);
                         if (!newStreams.Any()) { continue; }
 
                         lock (streams) {
@@ -35,7 +44,8 @@ namespace Void.EXStremio.Web.Services {
 
                         break;
                     } catch (Exception ex) {
-                        logger.LogError(ex, $"{streamProvider.GetType().Name} error retrieving streams for id: {id}.\n{ex}");
+                        circuitBreaker.RecordFailure(providerName);
+                        logger.LogError(ex, $"{providerName} error retrieving streams for id: {id}.\n{ex}");
                     }
                 }
             });

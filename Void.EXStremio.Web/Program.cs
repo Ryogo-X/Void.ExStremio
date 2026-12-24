@@ -9,11 +9,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
-using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Services;
-
-
-using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Web {
     public class Program {
@@ -52,6 +48,7 @@ namespace Void.EXStremio.Web {
             builder.Services.AddSingleton<MetaEnricher>();
             builder.Services.AddSingleton<StreamAggregator>();
             builder.Services.AddSingleton<PlaylistRewriter>();
+            builder.Services.AddSingleton<ProviderCircuitBreaker>();
 
             var initWarnings = RegisterProviders(builder.Services);
 
@@ -96,27 +93,14 @@ namespace Void.EXStremio.Web {
         static List<string> RegisterProviders(IServiceCollection serviceCollection) {
             const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
             const string acceptLang = "ru-RU,ru;q=0.5";
-            var initWarnings = new List<string>();
 
-            // ---
             serviceCollection.AddSingleton<IMemoryCache, MemoryCache>(x => new MemoryCache(new MemoryCacheOptions()));
 
-            // IMetadataProvider
-            serviceCollection.AddSingleton<IMetadataProvider, CinemetaMetaProvider>();
+            // discover provider implementations by scanning the assembly; providers whose config
+            // env var is missing are skipped (and reported) by the registrar
+            var initWarnings = ProviderRegistrar.Register(serviceCollection, Assembly.GetExecutingAssembly());
 
-            // IAdditionalMetadataProvider
-            var tmdbApiKey = Environment.GetEnvironmentVariable(TmdbConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(tmdbApiKey)) {
-                serviceCollection.AddSingleton(_ => new TmdbConfig(tmdbApiKey));
-                serviceCollection.AddSingleton<IAdditionalMetadataProvider, TmdbMetaProvider>();
-            } else {
-                initWarnings.Add("[INIT] TMDB provider not initialized - api key is missing.");
-            }
-
-            serviceCollection.AddSingleton<IAdditionalMetadataProvider, KinopoiskMetaProvider>();
-
-            // ICatalogProvider
-            serviceCollection.AddSingleton<ICatalogProvider, KinopoiskCatalogProvider>();
+            // shared kinopoisk client (kinopoisk meta + catalog providers)
             serviceCollection.AddHttpClient(KinopoiskCatalogProvider.HTTP_CLIENT_KEY, httpClient => {
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, "Kinopoisk/1.0.0");
                 httpClient.DefaultRequestHeaders.Add("Service-Id", "76");
@@ -124,35 +108,10 @@ namespace Void.EXStremio.Web {
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
             });
 
-            var allohaTvApiKey = Environment.GetEnvironmentVariable(AllohaTvConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(allohaTvApiKey)) {
-                serviceCollection.AddSingleton(_ => new AllohaTvConfig(allohaTvApiKey));
-                serviceCollection.AddSingleton<IKinopoiskIdProvider, AllohaTvCdnProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, AllohaTvCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(AllohaTvCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            } else {
-                initWarnings.Add("[INIT] AllohaTv provider not initialized - api key is missing.");
-            }
-
-
-            // VeoVeo
-            {
-                serviceCollection.AddSingleton<IMediaProvider, VeoveoCdnProvider>();
-                serviceCollection.AddHttpClient(nameof(VeoveoCdnProvider), httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                    httpClient.Timeout = TimeSpan.FromSeconds(45);
-                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            }
+            // veoveo needs a longer timeout than the 15s default
+            serviceCollection.AddHttpClient(nameof(VeoveoCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.Timeout = TimeSpan.FromSeconds(45);
+            });
 
             serviceCollection.AddHttpClient("proxy", httpClient => {
                 httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
