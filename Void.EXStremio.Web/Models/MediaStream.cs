@@ -52,6 +52,10 @@ namespace Void.EXStremio.Web.Models {
 
         public string ProviderName { get; set; }
         public string CdnName { get; set; }
+        // vertical resolution in pixels; 0 = unknown
+        public int Quality { get; set; }
+        // audio/translation track name
+        public string Translation { get; set; }
 
         public string GetOriginalUrl() {
             var uri = Regex.Match(Url ?? "", "/stream/play/(?<uri>[^?]+)\\?").Groups["uri"].Value;
@@ -60,35 +64,6 @@ namespace Void.EXStremio.Web.Models {
             }
 
             return Url;
-        }
-
-        // TODO: add explicit field for this
-        public string GetCdnSource() {
-            if (string.IsNullOrWhiteSpace(Name)) { return null; }
-
-            var parts = Name.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            return parts[0];
-        }
-
-        public int GetQuality() {
-            var match = Regex.Match(Name, @"\[(?<num>[0-9]{3,4})p\]");
-            if (!match.Success) { return 0; }
-
-            return int.Parse(match.Groups["num"].Value);
-        }
-
-        // TODO: add explicit field for this
-        public string GetTranslation() {
-            if (string.IsNullOrWhiteSpace(Title)) { return null; }
-
-            var parts = Title.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length > 1) {
-                return parts.Last();
-            } else if (!parts.First().Contains("Episode")) {
-                return parts.First();
-            }
-
-            return "DEFAULT";
         }
     }
 

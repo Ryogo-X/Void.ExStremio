@@ -187,6 +187,8 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                         Title = translationName,
                         ProviderName = ServiceName,
                         CdnName = ServiceName.ToLowerInvariant(),
+                        Quality = qualityValue,
+                        Translation = translationName,
                         Url = new MediaLink(parsed, ServiceName, MediaFormatType.HLS, $"{quality}|{playerHost}", MediaProxyType.Proxy).GetUri().ToString()
                     });
                 }

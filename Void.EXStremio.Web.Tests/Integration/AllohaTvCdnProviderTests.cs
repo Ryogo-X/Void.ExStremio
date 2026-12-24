@@ -49,7 +49,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => {
-                Assert.True(s.GetQuality() > 0, $"stream name missing quality: {s.Name}");
+                Assert.True(s.Quality > 0, $"stream missing quality: {s.Name}");
                 Assert.Equal("allohatv", s.CdnName);
                 Assert.False(string.IsNullOrWhiteSpace(s.Url));
                 // the proxied url must decode to an absolute https edge blob
@@ -66,7 +66,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => {
-                Assert.True(s.GetQuality() > 0);
+                Assert.True(s.Quality > 0);
                 Assert.Equal("allohatv", s.CdnName);
                 Assert.StartsWith("https://", s.GetOriginalUrl());
             });

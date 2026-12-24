@@ -126,6 +126,7 @@ namespace Void.EXStremio.Web.Providers.Media {
 
             var stream = new MediaStream();
             stream.ProviderName = ServiceName;
+            stream.CdnName = ServiceName.ToLowerInvariant();
             stream.Name = $"[{ServiceName}]";
             stream.Title = item.Title;
             if (string.IsNullOrWhiteSpace(stream.Title) && meta != null) {

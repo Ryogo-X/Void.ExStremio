@@ -59,6 +59,9 @@ namespace Void.EXStremio.Web.Providers.Media {
                     .Select(quality => {
                         return new MediaStream() {
                             Name = $"[{ServiceName.ToUpperInvariant()}]\n[{quality}p]",
+                            ProviderName = ServiceName,
+                            CdnName = ServiceName.ToLowerInvariant(),
+                            Quality = quality,
                             Url = new MediaLink(playlistUri, ServiceName, MediaFormatType.DASH, quality.ToString(), MediaProxyType.Proxy).ToString()
                         };
                     }).ToArray();
@@ -83,6 +86,9 @@ namespace Void.EXStremio.Web.Providers.Media {
 
                     streams.Add(new MediaStream() {
                         Name = $"[{ServiceName.ToUpperInvariant()}]\n[{quality}p]",
+                        ProviderName = ServiceName,
+                        CdnName = ServiceName.ToLowerInvariant(),
+                        Quality = quality,
                         Url = url
                     });
                 } else {

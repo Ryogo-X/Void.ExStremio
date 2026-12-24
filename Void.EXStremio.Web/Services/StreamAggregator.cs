@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Utility;
 
@@ -45,20 +44,10 @@ namespace Void.EXStremio.Web.Services {
         }
 
         static List<MediaStream> Finalize(HttpRequest request, List<MediaStream> streams) {
-            // drop sub-hd streams when hd ones exist
-            var hasHdStreams = streams.Any(stream => {
-                var qualityString = Regex.Match(stream.Name, "(?<quality>[0-9]+)p").Groups["quality"].Value;
-                if (!int.TryParse(qualityString, out var quality)) { return true; }
-
-                return quality > 640;
-            });
+            // drop sub-hd streams when hd ones exist (quality 0 = unknown, always kept)
+            var hasHdStreams = streams.Any(stream => stream.Quality == 0 || stream.Quality > 640);
             if (hasHdStreams) {
-                streams.RemoveAll(stream => {
-                    var qualityString = Regex.Match(stream.Name, "(?<quality>[0-9]+)p").Groups["quality"].Value;
-                    if (!int.TryParse(qualityString, out var quality)) { return false; }
-
-                    return quality < 640;
-                });
+                streams.RemoveAll(stream => stream.Quality != 0 && stream.Quality < 640);
             }
 
             // keep one provider per cdn
@@ -80,7 +69,7 @@ namespace Void.EXStremio.Web.Services {
             // binge groups
             foreach (var stream in streams) {
                 stream.BehaviorHints = new BehaviorHints() {
-                    BingeGroup = $"exstremio | {stream.GetCdnSource()} | {stream.GetQuality()} | {stream.GetTranslation()}"
+                    BingeGroup = $"exstremio | {stream.CdnName} | {stream.Quality} | {stream.Translation}"
                 };
             }
 
@@ -92,11 +81,9 @@ namespace Void.EXStremio.Web.Services {
                     return names[0] == x.CdnName ? -1 : 1;
                 }
 
-                var xQuality = x.GetQuality();
-                var yQuality = y.GetQuality();
-                if (xQuality == yQuality) { return 0; }
+                if (x.Quality == y.Quality) { return 0; }
 
-                return xQuality > yQuality ? -1 : 1;
+                return x.Quality > y.Quality ? -1 : 1;
             });
 
             return streams;
