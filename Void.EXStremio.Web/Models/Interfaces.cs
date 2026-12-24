@@ -38,6 +38,11 @@ namespace Void.EXStremio.Web.Models {
         Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null);
     }
 
+    interface IProxifiedMediaProvider : IMediaProvider {
+        bool CanHandleUri(string uri);
+        string ToAbsoluteUri(string baseUri, string relativeUri);
+    }
+
     interface IInitializableProvider {
         bool IsInitialized { get; }
         bool IsReady { get; }

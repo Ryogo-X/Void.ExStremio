@@ -1,12 +1,14 @@
 
+using System.Net;
+using System.Reflection;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Net.Http.Headers;
-using System.Net;
-using System.Reflection;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
+using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Providers.Media.Ashdi;
 using Void.EXStremio.Web.Providers.Media.CdnMovies;
@@ -189,7 +191,7 @@ namespace Void.EXStremio.Web {
             }
 
             var cdnMoviesApiKey = Environment.GetEnvironmentVariable(CdnMoviesConfig.CONFIG_API_KEY);
-            if (!string.IsNullOrEmpty(videoCdnApiKey)) {
+            if (!string.IsNullOrEmpty(cdnMoviesApiKey)) {
                 serviceCollection.AddSingleton(_ => new CdnMoviesConfig(cdnMoviesApiKey));
                 serviceCollection.AddSingleton<IKinopoiskIdProvider, CdnMoviesCdnProvider>();
                 serviceCollection.AddSingleton<IMediaProvider, CdnMoviesCdnProvider>();
@@ -230,6 +232,25 @@ namespace Void.EXStremio.Web {
                 logger?.LogWarning("[INIT] Ashdi provider not initialized - api key is missing.");
             }
 
+
+            // VeoVeo
+            {
+                serviceCollection.AddSingleton<IMediaProvider, VeoveoCdnProvider>();
+                serviceCollection.AddHttpClient(nameof(VeoveoCdnProvider), httpClient => {
+                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
+                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
+                    httpClient.Timeout = TimeSpan.FromSeconds(45);
+                }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
+                    AllowAutoRedirect = true,
+                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+                });
+            }
+
+            // KinoBD
+            {
+                serviceCollection.AddSingleton<IMediaProvider, KinoBdCdnProvider>();               
+            }
+
             // Lampa
             {
                 serviceCollection.AddHttpClient(nameof(LampaMediaProvider), httpClient => {
@@ -242,8 +263,8 @@ namespace Void.EXStremio.Web {
                 });
 
                 //serviceCollection.AddSingleton<IMediaProvider, LampaBwaProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, LampaAkterBlackProvider>();
-                serviceCollection.AddSingleton<IMediaProvider, LampaFreeProvider>();
+                //serviceCollection.AddSingleton<IMediaProvider, LampaAkterBlackProvider>();
+                //serviceCollection.AddSingleton<IMediaProvider, LampaFreeProvider>();
                 //serviceCollection.AddSingleton<IMediaProvider, LampaPrismaProvider>();
                 //serviceCollection.AddSingleton<IMediaProvider, LampaAkterBlack2Provider>();
 

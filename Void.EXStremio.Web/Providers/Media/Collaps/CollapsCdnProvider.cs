@@ -5,6 +5,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Collaps.Models;
 using Void.EXStremio.Web.Utility;
+using static Void.EXStremio.Web.Providers.Media.HdRezka.HdRezkaApi;
 
 namespace Void.EXStremio.Web.Providers.Media.Collaps {
     public class CollapsConfig {
@@ -137,13 +138,13 @@ namespace Void.EXStremio.Web.Providers.Media.Collaps {
                     return [];
                 }
 
-                if (episodeItem.Dash != null) {
-                    playlistUri = episodeItem.Dash;
-                    format = MediaFormatType.DASH;
-                } else {
+                //if (episodeItem.Dash != null) {
+                //    playlistUri = episodeItem.Dash;
+                //    format = MediaFormatType.DASH;
+                //} else {
                     playlistUri = episodeItem.Hls;
                     format = MediaFormatType.HLS;
-                }
+                //}
 
                 var episodeNumber = int.Parse(episodeItem.Episode);
 
@@ -157,34 +158,27 @@ namespace Void.EXStremio.Web.Providers.Media.Collaps {
                     return [];
                 }
 
-                if (movieResponse?.Source?.DashUri != null) {
-                    playlistUri = movieResponse?.Source?.DashUri;
-                    format = MediaFormatType.DASH;
-                } else {
+                //if (movieResponse?.Source?.DashUri != null) {
+                //    playlistUri = movieResponse?.Source?.DashUri;
+                //    format = MediaFormatType.DASH;
+                //} else {
                     playlistUri = movieResponse?.Source?.HlsUri;
                     format = MediaFormatType.HLS;
-                }
+                //}
 
                 audio = movieResponse.Source.Audio.Names;
                 name = movieResponse.Title;
                 detailsItem = movieResponse;
             }
 
-            mediaStreams = await GetPlaylistStreams(playlistUri, format);
+            var stream = new MediaStream();
+            stream.Title = $"{name}"; // + "\n" + string.Join(" / ", audio);
+            stream.Name = $"{ServiceName}";
+            stream.ProviderName = ServiceName;
+            stream.CdnName = ServiceName.ToLower();
+            stream.Url = playlistUri.ToString();
 
-            foreach (var mediaStream in mediaStreams) {
-                mediaStream.Title = $"{name}" + "\n" + string.Join(" / ", audio);
-                mediaStream.ProviderName = ServiceName;
-                mediaStream.CdnName = ServiceName.ToLower();
-
-                var ckDetails = CACHE_KEY_API_DETAILS
-                    .Replace("[uri]", mediaStream.GetOriginalUrl().ToString());
-                cache.Set(ckDetails, detailsItem, DEFAULT_EXPIRATION);
-            }
-
-            cache.Set(ckStreams, mediaStreams, DEFAULT_EXPIRATION);
-
-            return mediaStreams;
+            return [stream];
         }
 
         public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null) {
@@ -217,6 +211,7 @@ namespace Void.EXStremio.Web.Providers.Media.Collaps {
 
         string JsStringToJsonString(string jsString) {
             var json = jsString;
+            json = Regex.Replace(json, "p2p.*", "\"test\": 123}", RegexOptions.Singleline);
 
             json = Regex.Replace(json, "poster.*?',", "");
 
@@ -227,9 +222,9 @@ namespace Void.EXStremio.Web.Providers.Media.Collaps {
                 json = json.Replace(match.Value, $"\"{match.Value.TrimEnd(':')}\":");
             }
 
-            var numMatch = Regex.Match(json, "[0-9 ]+\\*[0-9 ]+");
-            // value doesn't really matter atm
-            json = json.Replace(numMatch.Value, "60000");
+            //var numMatch = Regex.Match(json, "[0-9 ]+\\*[0-9 ]+");
+            //// value doesn't really matter atm
+            //json = json.Replace(numMatch.Value, "60000");
 
             return json;
         }

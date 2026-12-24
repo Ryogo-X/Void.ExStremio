@@ -171,9 +171,7 @@ namespace Void.EXStremio.Web.Controllers {
                     }
                 }
             }
-            if (meta != null) {
-                meta.KpId = ids.FirstOrDefault(x => x.StartsWith("kp"));
-            }
+            meta?.KpId = ids.FirstOrDefault(x => x.StartsWith("kp"));
 
             var streams = new List<MediaStream>();
             var streamProviders = HttpContext.RequestServices.GetServices<IMediaProvider>();
@@ -338,8 +336,18 @@ namespace Void.EXStremio.Web.Controllers {
                 var matches = Regex.Matches(playlist, "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)|http://[^\n\"]*|https://[^\n\"]*))");
                 foreach(Match match in matches) {
                     var cdnUri = match.Groups["uri"].Value.Trim();
-                    if (cdnUri.StartsWith('/')) {
-                        cdnUri = new Uri(new Uri(uriString), cdnUri).ToString();
+                    if (!cdnUri.StartsWith("http")) {
+                        var provider = HttpContext.RequestServices
+                            .GetServices<IMediaProvider>()
+                            .Where(x => x is not IInitializableProvider || ((IInitializableProvider)x).IsInitialized)
+                            .Where(x => x is IProxifiedMediaProvider)
+                            .Select(x => (IProxifiedMediaProvider)x)
+                            .FirstOrDefault(x => x.CanHandleUri(uriString));
+                        if (provider != null) { 
+                            cdnUri = provider.ToAbsoluteUri(uriString, cdnUri);
+                        } else {
+                            cdnUri = new Uri(new Uri(uriString), cdnUri).ToString();
+                        }
                     }
                     var url = UrlBuilder.AbsoluteUrl(Request, "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(cdnUri))).ToString();
                     playlist = playlist.Replace(match.Groups["uri"].Value.Trim(), url);
