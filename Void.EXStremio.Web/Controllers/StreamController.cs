@@ -31,7 +31,7 @@ namespace Void.EXStremio.Web.Controllers {
         //       after each enrich try to match with KP
         // GET /stream/movie/tt0032138
         [HttpGet("/stream/{type}/{sourceId}")]
-        public async Task<JsonResult> GetAsync(string type, string sourceId) {
+        public async Task<JsonResult> GetAsync(string type, string sourceId, CancellationToken cancellationToken) {
             var parts = sourceId.Replace(".json", "").Split(':');
 
             var id = parts[0];
@@ -45,22 +45,22 @@ namespace Void.EXStremio.Web.Controllers {
             var ids = new List<string> { id };
             ExtendedMeta meta = null;
             if (id.StartsWith("tt")) {
-                var kpId = await idResolver.GetKinopoiskIdAsync(id);
+                var kpId = await idResolver.GetKinopoiskIdAsync(id, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(kpId)) { ids.Add(kpId); }
 
-                meta = await metaEnricher.GetEnrichedMetaAsync(type, id, ids);
+                meta = await metaEnricher.GetEnrichedMetaAsync(type, id, ids, cancellationToken);
                 if (meta != null) {
                     meta.KpId = ids.FirstOrDefault(x => x.StartsWith("kp"));
                 }
             }
 
-            var streams = await streamAggregator.GetStreamsAsync(Request, ids, season, episode, meta);
+            var streams = await streamAggregator.GetStreamsAsync(Request, ids, season, episode, meta, cancellationToken);
             return new JsonResult(new { streams });
         }
 
         [HttpGet("/stream/play/{encodedUrl}")]
         [HttpHead("/stream/play/{encodedUrl}")]
-        public async Task<FileResult> Play(string encodedUrl, [FromQuery]string source, [FromQuery]MediaFormatType format, [FromQuery]string quality) {
+        public async Task<FileResult> Play(string encodedUrl, [FromQuery]string source, [FromQuery]MediaFormatType format, [FromQuery]string quality, CancellationToken cancellationToken) {
             var uriString = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encodedUrl)));
             var mediaLink = new MediaLink(new Uri(uriString), source, format, quality);
 
@@ -72,7 +72,7 @@ namespace Void.EXStremio.Web.Controllers {
 
             var rangeHeader = ParseRangeHeader(Request);
 
-            var media = await mediaProvider.GetMedia(mediaLink, rangeHeader);
+            var media = await mediaProvider.GetMedia(mediaLink, rangeHeader, cancellationToken);
 
             FileResult file;
             if (media is StreamMediaSource streamMedia) {
@@ -97,11 +97,11 @@ namespace Void.EXStremio.Web.Controllers {
 
         [HttpGet("/stream/proxy/{**encodedUrl}")]
         [HttpHead("/stream/proxy/{**encodedUrl}")]
-        public async Task<FileResult> Proxy(string encodedUrl) {
+        public async Task<FileResult> Proxy(string encodedUrl, CancellationToken cancellationToken) {
             var uriString = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encodedUrl)));
 
-            if (await playlistRewriter.IsPlaylistAsync(uriString)) {
-                var (content, contentType) = await playlistRewriter.FetchRewrittenAsync(Request, uriString);
+            if (await playlistRewriter.IsPlaylistAsync(uriString, cancellationToken)) {
+                var (content, contentType) = await playlistRewriter.FetchRewrittenAsync(Request, uriString, cancellationToken);
                 return new FileContentResult(content, contentType);
             }
 
@@ -116,7 +116,7 @@ namespace Void.EXStremio.Web.Controllers {
                 message.Headers.Range = rangeHeader;
             }
 
-            var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead);
+            var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (response.Content.Headers.ContentRange != null) {
                 Response.Headers.Append("Content-Range", response.Content.Headers.ContentRange.ToString());
                 Response.StatusCode = (int)HttpStatusCode.PartialContent;

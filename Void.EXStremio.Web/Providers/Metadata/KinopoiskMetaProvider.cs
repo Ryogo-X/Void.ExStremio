@@ -20,7 +20,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             return id.StartsWith(PREFIX);
         }
 
-        public async Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id) {
+        public async Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id, CancellationToken cancellationToken = default) {
             if (!id.StartsWith(PREFIX)) { throw new InvalidOperationException($"{nameof(KinopoiskMetaProvider)} does not support id: {id}"); }
             id = id.Replace(PREFIX, "");
 
@@ -30,7 +30,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
                 var queryString = JsonSerializer.Serialize(query, new JsonSerializerOptions() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 var uri = new Uri(string.Format(baseUri, GetDetailsQuery.OPERATION_NAME));
                 var content = new StringContent(queryString, MediaTypeHeaderValue.Parse("application/json"));
-                var response = await client.PostAsync(uri, content);
+                var response = await client.PostAsync(uri, content, cancellationToken);
                 var json = await response.Content.ReadAsStringAsync();
                 var movieDetailsResponse = await response.Content.ReadFromJsonAsync<GraphqlResponse<MovieDetailsKpResponse>>();
 

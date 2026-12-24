@@ -23,13 +23,13 @@ namespace Void.EXStremio.Web.Providers.Media {
         readonly string CACHE_KEY_ID;
 
 
-        readonly ILogger<MediaProviderBase> logger;
+        readonly ILogger<VeoveoCdnProvider> logger;
 
         public override string ServiceName {
             get { return "VeoVeo"; }
         }
 
-        public VeoveoCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, ILogger<MediaProviderBase> logger) : base(httpClientFactory, cache) { 
+        public VeoveoCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, ILogger<VeoveoCdnProvider> logger) : base(httpClientFactory, cache) { 
             this.logger = logger;
 
             CACHE_KEY_ID = $"{ServiceName}:ID:[ID]";
@@ -43,7 +43,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             return false;
         }
 
-        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null) {
+        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null, CancellationToken cancellationToken = default) {
             var cacheKey = CACHE_KEY_ID.Replace("[ID]", id);
 
             var client = httpClientFactory.CreateClient(nameof(VeoveoCdnProvider));
@@ -64,7 +64,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             string? contentId;
             HttpResponseMessage response = null;
             if (!cache.TryGetValue(cacheKey, out contentId)) {
-                response = await client.GetAsync(baseUri.Replace("[ID]", apiId));
+                response = await client.GetAsync(baseUri.Replace("[ID]", apiId), cancellationToken);
                 if (!response.IsSuccessStatusCode) {
                     // negative cache - avoid hammering the iframe endpoint on repeated failures
                     cache.Set(cacheKey, string.Empty, TimeSpan.FromMinutes(1));
@@ -91,7 +91,7 @@ namespace Void.EXStremio.Web.Providers.Media {
                 return await Task.FromResult(new MediaStream[0]);
             }
 
-            response = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId));
+            response = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId), cancellationToken);
             if (!response.IsSuccessStatusCode) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId}. Status code: {response.StatusCode}");
 
@@ -138,7 +138,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             return await Task.FromResult(new MediaStream[] { stream });
         }
 
-        public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null) {
+        public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null, CancellationToken cancellationToken = default) {
             throw new NotImplementedException();
         }
 

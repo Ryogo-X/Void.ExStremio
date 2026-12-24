@@ -20,7 +20,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         VeoveoCdnProvider CreateProvider() {
             var cache = new MemoryCache(new MemoryCacheOptions());
-            return new VeoveoCdnProvider(httpClientFactory, cache, NullLogger<MediaProviderBase>.Instance);
+            return new VeoveoCdnProvider(httpClientFactory, cache, NullLogger<VeoveoCdnProvider>.Instance);
         }
 
         static string DecodeStreamUrl(string url) {

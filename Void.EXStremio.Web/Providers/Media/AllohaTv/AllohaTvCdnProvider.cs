@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
 using Void.EXStremio.Web.Utility;
@@ -49,13 +50,15 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         readonly string CACHE_KEY_PLAYLIST;
 
         readonly AllohaTvConfig config;
+        readonly ILogger<AllohaTvCdnProvider> logger;
 
         public override string ServiceName {
             get { return "AllohaTv"; }
         }
 
-        public AllohaTvCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, AllohaTvConfig config) : base(httpClientFactory, cache) {
+        public AllohaTvCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, AllohaTvConfig config, ILogger<AllohaTvCdnProvider> logger) : base(httpClientFactory, cache) {
             this.config = config;
+            this.logger = logger;
 
             CACHE_KEY_API_SEARCH = $"{ServiceName}:API:SEARCH:KP:[id]";
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[translation]:[se]";
@@ -63,15 +66,15 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         }
 
         #region IKinopoiskIdProvider
-        public async Task<string?> GetKinopoiskIdAsync(string imdbId) {
+        public async Task<string?> GetKinopoiskIdAsync(string imdbId, CancellationToken cancellationToken = default) {
             { var client = GetHttpClient();
                 var uriString = baseSearchUri
                                     .Replace("[token]", config.ApiKey)
                                     .Replace("[id]", imdbId);
 
-                var response = await client.GetAsync(uriString);
+                var response = await client.GetAsync(uriString, cancellationToken);
                 if (!response.IsSuccessStatusCode) {
-                    // TODO: logging?
+                    logger.LogWarning("AllohaTv: search failed for {ImdbId}: {StatusCode}", imdbId, response.StatusCode);
                     return null;
                 }
 
@@ -96,7 +99,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             return true;
         }
 
-        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null) {
+        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null, CancellationToken cancellationToken = default) {
             if (id.StartsWith(PREFIX)) { id = id.Substring(PREFIX.Length); }
 
             var ckSearch = CACHE_KEY_API_SEARCH.Replace("[id]", id);
@@ -106,7 +109,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                     client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ApBugAllBearer);
 
                     var uriString = baseSearchV2Uri.Replace("[id]", id);
-                    searchResponse = await client.GetFromJsonAsync<AllohaTvSearchV2Response>(uriString);
+                    searchResponse = await client.GetFromJsonAsync<AllohaTvSearchV2Response>(uriString, cancellationToken);
                     if (searchResponse?.Data == null) { return []; }
 
                     cache.Set(ckSearch, searchResponse, DEFAULT_EXPIRATION);
@@ -157,17 +160,17 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             // page as <meta name="viewporti">; undo the player's char shuffle to get the Borth
             // header and POST /bnsi directly. Angie only serves it over http2 (http1.1 -> 404).
             var borthQuery = BorthQueries.TryGetValue(new Uri(playerUrl).Host, out var q) ? q : null;
-            var bnsiJson = await GetBnsiJsonAsync(playerUrl, borthQuery, bodyToken);
+            var bnsiJson = await GetBnsiJsonAsync(playerUrl, borthQuery, bodyToken, cancellationToken);
             if (bnsiJson == null) {
                 // fallback: drive a headless browser and capture the player's own /bnsi call
-                await using var cdp = await AllohaCdpClient.LaunchAsync(playerUrl, ApBugAllBearer);
+                await using var cdp = await AllohaCdpClient.LaunchAsync(playerUrl, ApBugAllBearer, logger, cancellationToken);
                 if (cdp == null) { return []; }
 
-                bnsiJson = await cdp.WaitForBnsiAsync(TimeSpan.FromSeconds(60));
-                Console.WriteLine($"[ALLOHA] cdp bnsi req: {await cdp.GetBnsiRequestAsync()}");
+                bnsiJson = await cdp.WaitForBnsiAsync(TimeSpan.FromSeconds(60), cancellationToken);
+                logger.LogDebug("[ALLOHA] cdp bnsi req: {Request}", await cdp.GetBnsiRequestAsync());
             }
 
-            Console.WriteLine($"[ALLOHA] bnsi json head: {bnsiJson.Substring(0, Math.Min(500, bnsiJson.Length))}");
+            logger.LogDebug("[ALLOHA] bnsi json head: {Head}", bnsiJson.Substring(0, Math.Min(500, bnsiJson.Length)));
             var bnsiResponse = await JsonSerializerExt.DeserializeAsync<AllohaTvBnsiResponse>(bnsiJson);
 
             // the edge validates Origin against the player host that issued the blob, so carry it
@@ -203,7 +206,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             return mediaStreams;
         }
 
-        public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null) {
+        public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null, CancellationToken cancellationToken = default) {
             var uri = link.SourceUri;
             var path = uri.AbsolutePath.ToLowerInvariant();
 
@@ -223,7 +226,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                     message.Headers.Add("Accepts-Controls", Guid.NewGuid().ToString("N"));
                     if (range != null) { message.Headers.Range = range; }
 
-                    var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead);
+                    var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                     response.EnsureSuccessStatusCode();
 
                     var contentType = path.EndsWith(".ts") ? "video/mp2t" : "video/mp4";
@@ -247,7 +250,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 var message = new HttpRequestMessage(HttpMethod.Get, uri);
                 message.Headers.Add("Accepts-Controls", Guid.NewGuid().ToString("N"));
 
-                var response = await client.SendAsync(message);
+                var response = await client.SendAsync(message, cancellationToken);
                 response.EnsureSuccessStatusCode();
                 var content = await response.Content.ReadAsStringAsync();
 
@@ -300,7 +303,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
         // fetches the player page, extracts the server-rendered signed blob and the file id,
         // rebuilds the Borth header and POSTs /bnsi. returns null on any failure (incl. unknown host).
-        async Task<string?> GetBnsiJsonAsync(string playerUrl, string borthQuery, string bodyToken) {
+        async Task<string?> GetBnsiJsonAsync(string playerUrl, string borthQuery, string bodyToken, CancellationToken cancellationToken = default) {
             if (string.IsNullOrEmpty(borthQuery)) { return null; }
             try {
                 // dedicated handler: winhttp (the factory default on windows) never negotiates h2
@@ -322,9 +325,9 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 var pageRequest = new HttpRequestMessage(HttpMethod.Get, playerUrl);
                 pageRequest.Version = HttpVersion.Version20;
                 pageRequest.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
-                var pageResponse = await client.SendAsync(pageRequest);
+                var pageResponse = await client.SendAsync(pageRequest, cancellationToken);
                 if (!pageResponse.IsSuccessStatusCode) {
-                    Console.WriteLine($"[ALLOHA] programmatic page failed: {(int)pageResponse.StatusCode}");
+                    logger.LogWarning("[ALLOHA] programmatic page failed: {StatusCode}", (int)pageResponse.StatusCode);
                     return null;
                 }
                 var html = await pageResponse.Content.ReadAsStringAsync();
@@ -332,7 +335,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 // signed blob: <meta name="viewporti" content="...88 chars..."> (attr order may vary)
                 var metaMatch = Regex.Match(html, "<meta[^>]*viewporti[^>]*>");
                 if (!metaMatch.Success) {
-                    Console.WriteLine($"[ALLOHA] programmatic: no viewporti meta, html len={html.Length}");
+                    logger.LogWarning("[ALLOHA] programmatic: no viewporti meta, html len={HtmlLength}", html.Length);
                     return null;
                 }
                 var contentMatch = Regex.Match(metaMatch.Value, "content=[\"']([^\"']+)[\"']");
@@ -341,14 +344,14 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 }
                 var blob = contentMatch.Success ? contentMatch.Groups[1].Value : null;
                 if (string.IsNullOrEmpty(blob) || blob.Length != 88) {
-                    Console.WriteLine($"[ALLOHA] programmatic: bad blob len={blob?.Length}");
+                    logger.LogWarning("[ALLOHA] programmatic: bad blob len={BlobLength}", blob?.Length);
                     return null;
                 }
 
                 // file id: const fileList = JSON.parse('{"type":"movie","active":{"id":901105,...
                 var fileMatch = Regex.Match(html, "\"active\":\\{\\s*\"id\":\\s*(\\d+)");
                 if (!fileMatch.Success) {
-                    Console.WriteLine("[ALLOHA] programmatic: no file id");
+                    logger.LogWarning("[ALLOHA] programmatic: no file id");
                     return null;
                 }
                 var fileId = fileMatch.Groups[1].Value;
@@ -380,18 +383,18 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 bnsiRequest.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
                 bnsiRequest.Content.Headers.Add("Borth", $"{borthQuery}|{wireStr}");
 
-                Console.WriteLine($"[ALLOHA] prog POST fileId={fileId} inner={inner} now={now} lid={lid}");
+                logger.LogDebug("[ALLOHA] prog POST fileId={FileId} inner={Inner} now={Now} lid={Lid}", fileId, inner, now, lid);
 
-                var bnsiResponse = await client.SendAsync(bnsiRequest);
+                var bnsiResponse = await client.SendAsync(bnsiRequest, cancellationToken);
                 if (!bnsiResponse.IsSuccessStatusCode) {
                     var errBody = await bnsiResponse.Content.ReadAsStringAsync();
-                    Console.WriteLine($"[ALLOHA] programmatic bnsi failed: {(int)bnsiResponse.StatusCode} ver={bnsiResponse.Version} body={errBody.Substring(0, Math.Min(150, errBody.Length))}");
+                    logger.LogWarning("[ALLOHA] programmatic bnsi failed: {StatusCode} ver={Version} body={Body}", (int)bnsiResponse.StatusCode, bnsiResponse.Version, errBody.Substring(0, Math.Min(150, errBody.Length)));
                     return null;
                 }
 
                 return await bnsiResponse.Content.ReadAsStringAsync();
             } catch (Exception ex) {
-                Console.WriteLine($"[ALLOHA] programmatic bnsi error: {ex.Message}");
+                logger.LogError(ex, "[ALLOHA] programmatic bnsi error");
                 return null;
             }
         }

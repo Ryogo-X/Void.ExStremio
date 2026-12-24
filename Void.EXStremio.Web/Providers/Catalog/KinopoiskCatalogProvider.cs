@@ -16,7 +16,7 @@ namespace Void.EXStremio.Web.Providers.Catalog {
             this.httpClientFactory = httpClientFactory;
         }
 
-        public async Task<CatalogResponse<KinopoiskMeta>> GetAsync(string type, string searchQuery) {
+        public async Task<CatalogResponse<KinopoiskMeta>> GetAsync(string type, string searchQuery, CancellationToken cancellationToken = default) {
             { var client = httpClientFactory.CreateClient(HTTP_CLIENT_KEY);
                 var searchSuggestQuery = new SearchSuggestQuery(searchQuery);
                 var query = searchSuggestQuery.GetQuery();
@@ -24,7 +24,7 @@ namespace Void.EXStremio.Web.Providers.Catalog {
                 var uri = new Uri(string.Format(baseUri, SearchSuggestQuery.OPERATION_NAME));
 
                 var content = new StringContent(queryString, MediaTypeHeaderValue.Parse("application/json"));
-                var response = await client.PostAsync(uri, content);
+                var response = await client.PostAsync(uri, content, cancellationToken);
                 var searchSuggestResponse = await response.Content.ReadFromJsonAsync<GraphqlResponse<SearchSuggestKpResponse>>();
 
                 //TODO: extract into converter class

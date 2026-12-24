@@ -19,7 +19,7 @@ namespace Void.EXStremio.Web.Services {
             CACHE_KEY_ID_MAPPING = "MAPPINGS:[type]:[id]";
         }
 
-        public async Task<string?> GetKinopoiskIdAsync(string imdbId) {
+        public async Task<string?> GetKinopoiskIdAsync(string imdbId, CancellationToken cancellationToken = default) {
             var ckMapping = CACHE_KEY_ID_MAPPING
                 .Replace("[type]", "imdb")
                 .Replace("[id]", imdbId);
@@ -28,7 +28,7 @@ namespace Void.EXStremio.Web.Services {
                 var providers = serviceProvider.GetServices<IKinopoiskIdProvider>();
                 foreach (var provider in providers) {
                     try {
-                        kpId = await provider.GetKinopoiskIdAsync(imdbId);
+                        kpId = await provider.GetKinopoiskIdAsync(imdbId, cancellationToken);
                     } catch (Exception ex) {
                         logger.LogError($"{provider.GetType().Name} error retrieving KP id.\n{ex}");
                     }

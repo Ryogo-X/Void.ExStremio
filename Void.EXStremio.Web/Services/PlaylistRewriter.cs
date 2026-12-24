@@ -17,13 +17,13 @@ namespace Void.EXStremio.Web.Services {
             this.serviceProvider = serviceProvider;
         }
 
-        public async Task<bool> IsPlaylistAsync(string uriString) {
+        public async Task<bool> IsPlaylistAsync(string uriString, CancellationToken cancellationToken = default) {
             if (uriString.EndsWith(".ts") || uriString.EndsWith(".m4s")) { return false; }
             if (uriString.EndsWith(".m3u8")) { return true; }
 
             // unknown extension - probe the resolved url
             var client = httpClientFactory.CreateClient("proxy");
-            var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead);
+            var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             var resolvedUri = headResponse.RequestMessage.RequestUri.OriginalString;
             if (resolvedUri.EndsWith(".ts")) { return false; }
             if (resolvedUri.EndsWith(".m3u8")) { return true; }
@@ -32,9 +32,9 @@ namespace Void.EXStremio.Web.Services {
             return mediaType == "application/vnd.apple.mpegurl" || mediaType == "application/x-mpegurl";
         }
 
-        public async Task<(byte[] Content, string ContentType)> FetchRewrittenAsync(HttpRequest request, string uriString) {
+        public async Task<(byte[] Content, string ContentType)> FetchRewrittenAsync(HttpRequest request, string uriString, CancellationToken cancellationToken = default) {
             var client = httpClientFactory.CreateClient("proxy");
-            var response = await client.GetAsync(uriString);
+            var response = await client.GetAsync(uriString, cancellationToken);
             var playlist = await response.Content.ReadAsStringAsync();
 
             var matches = Regex.Matches(playlist, PlaylistUriRegex);

@@ -53,9 +53,13 @@ namespace Void.EXStremio.Web {
             builder.Services.AddSingleton<StreamAggregator>();
             builder.Services.AddSingleton<PlaylistRewriter>();
 
-            RegisterProviders(builder.Services);
+            var initWarnings = RegisterProviders(builder.Services);
 
             var app = builder.Build();
+
+            foreach (var warning in initWarnings) {
+                app.Logger.LogWarning(warning);
+            }
 
             app.UseExceptionHandler(exceptionHandlerApp => {
                 exceptionHandlerApp.Run(async context => {
@@ -63,7 +67,7 @@ namespace Void.EXStremio.Web {
 
                     var error = exceptionHandlerPathFeature?.Error;
                     if (error != null) {
-                        Console.WriteLine($"{DateTime.Now.ToString("HH:mm:ss")}: [ERROR]\n{error.Message}\n{error.StackTrace}");
+                        app.Logger.LogError(error, "Unhandled exception.");
                     }
 
                     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
@@ -89,10 +93,10 @@ namespace Void.EXStremio.Web {
             app.Run();
         }
 
-        static void RegisterProviders(IServiceCollection serviceCollection) {
+        static List<string> RegisterProviders(IServiceCollection serviceCollection) {
             const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
             const string acceptLang = "ru-RU,ru;q=0.5";
-            var logger = serviceCollection.BuildServiceProvider().GetService<ILogger<Program>>();
+            var initWarnings = new List<string>();
 
             // ---
             serviceCollection.AddSingleton<IMemoryCache, MemoryCache>(x => new MemoryCache(new MemoryCacheOptions()));
@@ -106,7 +110,7 @@ namespace Void.EXStremio.Web {
                 serviceCollection.AddSingleton(_ => new TmdbConfig(tmdbApiKey));
                 serviceCollection.AddSingleton<IAdditionalMetadataProvider, TmdbMetaProvider>();
             } else {
-                logger?.LogWarning("[INIT] TMDB provider not initialized - api key is missing.");
+                initWarnings.Add("[INIT] TMDB provider not initialized - api key is missing.");
             }
 
             serviceCollection.AddSingleton<IAdditionalMetadataProvider, KinopoiskMetaProvider>();
@@ -133,7 +137,7 @@ namespace Void.EXStremio.Web {
                     ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
                 });
             } else {
-                logger?.LogWarning("[INIT] AllohaTv provider not initialized - api key is missing.");
+                initWarnings.Add("[INIT] AllohaTv provider not initialized - api key is missing.");
             }
 
 
@@ -170,6 +174,8 @@ namespace Void.EXStremio.Web {
                     ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
                 });
             });
+
+            return initWarnings;
         }
     }
 }

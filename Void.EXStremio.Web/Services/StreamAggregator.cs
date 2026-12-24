@@ -13,15 +13,15 @@ namespace Void.EXStremio.Web.Services {
             this.logger = logger;
         }
 
-        public async Task<List<MediaStream>> GetStreamsAsync(HttpRequest request, IReadOnlyList<string> ids, int? season, int? episode, ExtendedMeta meta) {
+        public async Task<List<MediaStream>> GetStreamsAsync(HttpRequest request, IReadOnlyList<string> ids, int? season, int? episode, ExtendedMeta meta, CancellationToken cancellationToken = default) {
             var streams = new List<MediaStream>();
             var streamProviders = serviceProvider.GetServices<IMediaProvider>();
-            await Parallel.ForEachAsync(streamProviders, async (streamProvider, token) => {
+            await Parallel.ForEachAsync(streamProviders, cancellationToken, async (streamProvider, token) => {
                 foreach (var id in ids) {
                     if (!streamProvider.CanGetStreams(id)) { continue; }
 
                     try {
-                        var newStreams = await streamProvider.GetStreams(id, season, episode, meta);
+                        var newStreams = await streamProvider.GetStreams(id, season, episode, meta, token);
                         if (!newStreams.Any()) { continue; }
 
                         lock (streams) {

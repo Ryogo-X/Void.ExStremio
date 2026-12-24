@@ -30,17 +30,17 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             return id.StartsWith(PREFIX) || id.StartsWith(IMDB_PREFIX);
         }
 
-        public async Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id) {
+        public async Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id, CancellationToken cancellationToken = default) {
             if (id.StartsWith(PREFIX)) {
-                return await GetTmdbMetadata(type, id);
+                return await GetTmdbMetadata(type, id, cancellationToken);
             } else if (id.StartsWith(IMDB_PREFIX)) {
-                return await GetImdbMetadata(type, id);
+                return await GetImdbMetadata(type, id, cancellationToken);
             }
 
             throw new InvalidOperationException($"Identifier {id} is not supported by TMDB metadata provider");
         }
 
-        async Task<ExtendedMeta?> GetTmdbMetadata(string type, string id) {
+        async Task<ExtendedMeta?> GetTmdbMetadata(string type, string id, CancellationToken cancellationToken = default) {
             var apiType = string.Empty;
             if (type == "movie") {
                 apiType = "movie";
@@ -58,7 +58,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             var client = httpClientFactory.CreateClient();
 
             if (type == "movie") {
-                var response = await client.GetFromJsonAsync<MovieTmdbResponse>(uri);
+                var response = await client.GetFromJsonAsync<MovieTmdbResponse>(uri, cancellationToken);
 
                 var meta = new ExtendedMeta();
                 meta.Name = response.Title;
@@ -83,7 +83,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
 
                 return meta;
             } else if (type == "series") {
-                var response = await client.GetFromJsonAsync<TvTmdbResponse>(uri);
+                var response = await client.GetFromJsonAsync<TvTmdbResponse>(uri, cancellationToken);
 
                 var meta = new ExtendedMeta();
                 meta.Name = response.Title;
@@ -115,14 +115,14 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             return null;
         }
 
-        async Task<ExtendedMeta?> GetImdbMetadata(string type, string id) {
+        async Task<ExtendedMeta?> GetImdbMetadata(string type, string id, CancellationToken cancellationToken = default) {
             var uriString = imdbSearchUri
                 .Replace("ID", id)
                 .Replace("API_KEY", config.ApiKey);
             var uri = new Uri(uriString);
             var client = httpClientFactory.CreateClient();
 
-            var response = await client.GetFromJsonAsync<FindTmdbResponse>(uri);
+            var response = await client.GetFromJsonAsync<FindTmdbResponse>(uri, cancellationToken);
 
             int? tmdbId = null;
             if (type == "movie") {
@@ -132,7 +132,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             }
 
             if (tmdbId.HasValue) {
-                return await GetTmdbMetadata(type, tmdbId.ToString());
+                return await GetTmdbMetadata(type, tmdbId.ToString(), cancellationToken);
             }
 
             return null;
