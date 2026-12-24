@@ -53,7 +53,7 @@ namespace Void.EXStremio.Web.Services {
             return Finalize(request, streams);
         }
 
-        static List<MediaStream> Finalize(HttpRequest request, List<MediaStream> streams) {
+        internal static List<MediaStream> Finalize(HttpRequest request, List<MediaStream> streams) {
             // drop sub-hd streams when hd ones exist (quality 0 = unknown, always kept)
             var hasHdStreams = streams.Any(stream => stream.Quality == 0 || stream.Quality > 640);
             if (hasHdStreams) {
