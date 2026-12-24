@@ -1,0 +1,72 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Utility;
+
+namespace Void.EXStremio.Web.Services {
+    // Detects hls/dash playlists and rewrites their variant/segment uris
+    // so every fetch goes back through /stream/proxy.
+    public class PlaylistRewriter {
+        const string PlaylistUriRegex = "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)|http://[^\n\"]*|https://[^\n\"]*))";
+
+        readonly IHttpClientFactory httpClientFactory;
+        readonly IServiceProvider serviceProvider;
+
+        public PlaylistRewriter(IHttpClientFactory httpClientFactory, IServiceProvider serviceProvider) {
+            this.httpClientFactory = httpClientFactory;
+            this.serviceProvider = serviceProvider;
+        }
+
+        public async Task<bool> IsPlaylistAsync(string uriString) {
+            if (uriString.EndsWith(".ts") || uriString.EndsWith(".m4s")) { return false; }
+            if (uriString.EndsWith(".m3u8")) { return true; }
+
+            // unknown extension - probe the resolved url
+            var client = httpClientFactory.CreateClient("proxy");
+            var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead);
+            var resolvedUri = headResponse.RequestMessage.RequestUri.OriginalString;
+            if (resolvedUri.EndsWith(".ts")) { return false; }
+            if (resolvedUri.EndsWith(".m3u8")) { return true; }
+
+            var mediaType = headResponse.Content.Headers.ContentType?.MediaType;
+            return mediaType == "application/vnd.apple.mpegurl" || mediaType == "application/x-mpegurl";
+        }
+
+        public async Task<(byte[] Content, string ContentType)> FetchRewrittenAsync(HttpRequest request, string uriString) {
+            var client = httpClientFactory.CreateClient("proxy");
+            var response = await client.GetAsync(uriString);
+            var playlist = await response.Content.ReadAsStringAsync();
+
+            var matches = Regex.Matches(playlist, PlaylistUriRegex);
+            if (matches.Count > 0) {
+                // relative uris are resolved against the playlist uri by the provider that knows the cdn
+                var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()
+                    .Where(x => x is not IInitializableProvider || ((IInitializableProvider)x).IsInitialized)
+                    .OfType<IProxifiedMediaProvider>()
+                    .FirstOrDefault(x => x.CanHandleUri(uriString));
+
+                foreach (Match match in matches) {
+                    var rawUri = match.Groups["uri"].Value.Trim();
+                    var cdnUri = rawUri;
+                    if (!cdnUri.StartsWith("http")) {
+                        if (proxifiedProvider != null) {
+                            cdnUri = proxifiedProvider.ToAbsoluteUri(uriString, cdnUri);
+                        } else {
+                            cdnUri = new Uri(new Uri(uriString), cdnUri).ToString();
+                        }
+                    }
+
+                    var url = UrlBuilder.AbsoluteUrl(request, "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(cdnUri))).ToString();
+                    playlist = playlist.Replace(rawUri, url);
+                }
+            }
+
+            var mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (string.IsNullOrEmpty(mediaType) || !mediaType.Contains(".mpegurl")) {
+                mediaType = "application/vnd.apple.mpegurl";
+            }
+
+            return (Encoding.UTF8.GetBytes(playlist), mediaType);
+        }
+    }
+}

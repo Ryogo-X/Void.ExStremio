@@ -10,6 +10,7 @@ using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
+using Void.EXStremio.Web.Services;
 
 
 using Void.EXStremio.Web.Providers.Metadata;
@@ -46,6 +47,11 @@ namespace Void.EXStremio.Web {
                 serverOptions.Listen(IPAddress.Any, port: 5000);
                 //serverOptions.Listen(IPAddress.Loopback, port: 5001, opts => opts.UseHttps());
             });
+
+            builder.Services.AddSingleton<IdResolver>();
+            builder.Services.AddSingleton<MetaEnricher>();
+            builder.Services.AddSingleton<StreamAggregator>();
+            builder.Services.AddSingleton<PlaylistRewriter>();
 
             RegisterProviders(builder.Services);
 
