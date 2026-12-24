@@ -6,7 +6,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Providers.Media {
-    class VeoveoCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider {
+    class VeoveoCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider, IInitializableProvider {
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
@@ -35,6 +35,15 @@ namespace Void.EXStremio.Web.Providers.Media {
             CACHE_KEY_ID = $"{ServiceName}:ID:[ID]";
         }
 
+        public bool IsInitialized { get; private set; }
+        public bool IsReady => IsInitialized;
+
+        public Task Initialize() {
+            // content ids are resolved per request; nothing to warm up
+            IsInitialized = true;
+            return Task.CompletedTask;
+        }
+
         public bool CanGetStreams(string id) {
             return id.StartsWith(imdbPrefix) || id.StartsWith(kpPrefix);
         }
@@ -61,11 +70,13 @@ namespace Void.EXStremio.Web.Providers.Media {
                 return await Task.FromResult(new MediaStream[0]);
             }
 
-            var contentId = cache.Get <string>(cacheKey);
+            string? contentId;
             HttpResponseMessage response = null;
-            if (string.IsNullOrWhiteSpace(contentId)) {
+            if (!cache.TryGetValue(cacheKey, out contentId)) {
                 response = await client.GetAsync(baseUri.Replace("[ID]", apiId));
                 if (!response.IsSuccessStatusCode) {
+                    // negative cache - avoid hammering the iframe endpoint on repeated failures
+                    cache.Set(cacheKey, string.Empty, TimeSpan.FromMinutes(1));
                     logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
 
                     return await Task.FromResult(new MediaStream[0]);
@@ -75,12 +86,18 @@ namespace Void.EXStremio.Web.Providers.Media {
                 //var apiBaseUri = Regex.Match(html, "window.ENV_BASE_URL='(?<api_base>.*?)';").Groups["api_base"].Value;
                 var newContentId = Regex.Match(html, "window.MOVIE_ID=(?<id>[0-9]*?);").Groups["id"].Value;
                 if (string.IsNullOrWhiteSpace(newContentId)) {
+                    cache.Set(cacheKey, string.Empty, TimeSpan.FromMinutes(1));
                     logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
 
                     return await Task.FromResult(new MediaStream[0]);
                 }
 
-                contentId = cache.Set(cacheKey, newContentId);
+                cache.Set(cacheKey, newContentId, TimeSpan.FromHours(24));
+                contentId = newContentId;
+            }
+
+            if (string.IsNullOrWhiteSpace(contentId)) {
+                return await Task.FromResult(new MediaStream[0]);
             }
 
             response = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId));

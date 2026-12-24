@@ -12,7 +12,7 @@ namespace Void.EXStremio {
             base.OnStartup(e);
 
             var appRoot = new AppRoot();
-            var vm = new MainViewModel(new AppRoot());
+            var vm = new MainViewModel(appRoot);
             var view = new MainView();
             view.DataContext = vm;
 

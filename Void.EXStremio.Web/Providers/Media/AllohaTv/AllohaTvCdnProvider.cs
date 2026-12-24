@@ -18,7 +18,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         }
     }
 
-    class AllohaTvCdnProvider : MediaProviderBase, IKinopoiskIdProvider, IMediaProvider {
+    class AllohaTvCdnProvider : MediaProviderBase, IKinopoiskIdProvider, IMediaProvider, IInitializableProvider {
         const string PREFIX = "kp";
 
         // apbugall v2 bearer - authorizes the search api, the player page and the edge cdn
@@ -62,9 +62,18 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             CACHE_KEY_PLAYLIST = $"{ServiceName}:PLAYLIST:[uri]:[quality]";
         }
 
+        public bool IsInitialized { get; private set; }
+        public bool IsReady => IsInitialized;
+
+        public Task Initialize() {
+            // the programmatic borth path needs no warm-up; the cdp fallback discovers edge on demand
+            IsInitialized = true;
+            return Task.CompletedTask;
+        }
+
         #region IKinopoiskIdProvider
         public async Task<string?> GetKinopoiskIdAsync(string imdbId) {
-            using (var client = GetHttpClient()) {
+            { var client = GetHttpClient();
                 var uriString = baseSearchUri
                                     .Replace("[token]", config.ApiKey)
                                     .Replace("[id]", imdbId);
@@ -102,7 +111,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             var ckSearch = CACHE_KEY_API_SEARCH.Replace("[id]", id);
             var searchResponse = cache.Get<AllohaTvSearchV2Response>(ckSearch);
             if (searchResponse == null) {
-                using (var client = GetHttpClient()) {
+                { var client = GetHttpClient();
                     client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ApBugAllBearer);
 
                     var uriString = baseSearchV2Uri.Replace("[id]", id);
@@ -216,7 +225,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             var linkQuality = string.IsNullOrWhiteSpace(qualityHost) ? qualityLabel : $"{qualityLabel}|{qualityHost}";
 
             if (path.EndsWith(".m4s") || path.EndsWith(".ts") || path.EndsWith(".mp4")) {
-                using (var client = GetEdgeHttpClient(origin)) {
+                { var client = GetEdgeHttpClient(origin);
                     var message = new HttpRequestMessage(HttpMethod.Get, uri);
                     message.Headers.Add("Accepts-Controls", Guid.NewGuid().ToString("N"));
                     if (range != null) { message.Headers.Range = range; }
@@ -224,9 +233,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                     var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead);
                     response.EnsureSuccessStatusCode();
 
-                    var contentType = path.EndsWith(".mp4") ? "video/mp4"
-                                    : path.EndsWith(".ts") ? "video/mp2t"
-                                    : "video/iso285";
+                    var contentType = path.EndsWith(".ts") ? "video/mp2t" : "video/mp4";
 
                     return new StreamMediaSource(contentType, await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentLength ?? 0) {
                         AcceptRanges = response.Headers.AcceptRanges.Any() ? string.Join(", ", response.Headers.AcceptRanges) : null,
@@ -243,7 +250,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 return new PlaylistMediaSource(MediaMimeType.HLS, playlistBytes);
             }
 
-            using (var client = GetEdgeHttpClient(origin)) {
+            { var client = GetEdgeHttpClient(origin);
                 var message = new HttpRequestMessage(HttpMethod.Get, uri);
                 message.Headers.Add("Accepts-Controls", Guid.NewGuid().ToString("N"));
 

@@ -54,9 +54,9 @@ namespace Void.EXStremio.Web.Controllers {
             sourceId = parts[0];
             int? season = null;
             int? episode = null;
-            if (parts.Length > 1) {
-                season = int.Parse(parts[1]);
-                episode = int.Parse(parts[2]);
+            if (parts.Length > 2 && int.TryParse(parts[1], out var seasonNumber) && int.TryParse(parts[2], out var episodeNumber)) {
+                season = seasonNumber;
+                episode = episodeNumber;
             }
             var ids = new List<string> { sourceId };
 
@@ -67,17 +67,21 @@ namespace Void.EXStremio.Web.Controllers {
                 // get IMDB meta
                 {
                     var ckMeta = CACHE_KEY_IMDB_META.Replace("[imdb]", imdbId);
-                    meta = cache.Get<ExtendedMeta>(ckMeta);
-                    if (meta == null) {
+                    if (!cache.TryGetValue<ExtendedMeta>(ckMeta, out var cachedMeta)) {
                         var metaProvider = HttpContext.RequestServices.GetService<IMetadataProvider>();
-                        meta = await metaProvider.GetMetadataAsync(type, imdbId);
+                        cachedMeta = await metaProvider.GetMetadataAsync(type, imdbId);
 
-                        if (meta != null) {
-                            cache.Set(ckMeta, meta);
+                        if (cachedMeta != null) {
+                            cache.Set(ckMeta, cachedMeta, TimeSpan.FromHours(12));
                         } else {
+                            // negative cache - avoid hammering cinemeta on repeated failures
+                            cachedMeta = new ExtendedMeta();
+                            cache.Set(ckMeta, cachedMeta, TimeSpan.FromMinutes(1));
                             logger.LogError($"Cannot retrieve metadata for (id: {imdbId}, type: {type})");
-                        }  
+                        }
                     }
+
+                    meta = cachedMeta;
                 }
 
                 // get KP id
@@ -85,8 +89,8 @@ namespace Void.EXStremio.Web.Controllers {
                     var ckMapping = CACHE_KEY_ID_MAPPING
                         .Replace("[type]", "imdb")
                         .Replace("[id]", imdbId);
-                    var kpId = cache.Get<string>(ckMapping);
-                    if (string.IsNullOrWhiteSpace(kpId)) {
+                    string? kpId = null;
+                    if (!cache.TryGetValue<string>(ckMapping, out kpId)) {
                         var providers = HttpContext.RequestServices.GetServices<IKinopoiskIdProvider>();
                         foreach (var provider in providers) {
                             try {
@@ -99,12 +103,16 @@ namespace Void.EXStremio.Web.Controllers {
                         }
 
                         if (!string.IsNullOrWhiteSpace(kpId)) {
-                            cache.Set(ckMapping, kpId);
-                            ids.Add(kpId);
+                            cache.Set(ckMapping, kpId, TimeSpan.FromHours(24));
                         } else {
+                            // negative cache - avoid hammering id providers on repeated failures
+                            kpId = string.Empty;
+                            cache.Set(ckMapping, kpId, TimeSpan.FromMinutes(1));
                             logger.LogWarning($"[STREAM] Not able to retrieve KP id for (type: {type}, id: {imdbId})");
                         }
-                    } else {
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(kpId)) {
                         ids.Add(kpId);
                     }
                 }
@@ -133,7 +141,10 @@ namespace Void.EXStremio.Web.Controllers {
                                 }
                             });
 
-                            cache.Set(ckMetaExt, meta);
+                            if (!string.IsNullOrWhiteSpace(meta.Name)) {
+                    // only cache enriched meta with substance - don't poison the cache on transient failures
+                    cache.Set(ckMetaExt, meta, TimeSpan.FromHours(12));
+                }
                         }
                     }
                 }
@@ -270,14 +281,7 @@ namespace Void.EXStremio.Web.Controllers {
                 throw new InvalidDataException("No provider found to handle the request.");
             }
 
-            RangeHeaderValue rangeHeader = null;
-            if (Request.Headers.ContainsKey("Range")) {
-                rangeHeader = new RangeHeaderValue();
-                foreach (var rangeString in Request.Headers.Range) {
-                    var range = rangeString.Replace("bytes=", "").Split('-', StringSplitOptions.RemoveEmptyEntries);
-                    rangeHeader.Ranges.Add(new RangeItemHeaderValue(long.Parse(range[0]), range.Length > 1 ? long.Parse(range[1]) : null));
-                }
-            }
+            var rangeHeader = ParseRangeHeader(Request);
 
             var media = await mediaProvider.GetMedia(mediaLink, rangeHeader);
 
@@ -361,13 +365,7 @@ namespace Void.EXStremio.Web.Controllers {
                 return new FileContentResult(Encoding.UTF8.GetBytes(playlist), mediaType);
             } else {
                 if (uriString.EndsWith(".mp4")) {
-                    if (Request.Headers.ContainsKey("Range")) {
-                        rangeHeader = new RangeHeaderValue();
-                        foreach (var rangeString in Request.Headers.Range) {
-                            var range = rangeString.Replace("bytes=", "").Split('-', StringSplitOptions.RemoveEmptyEntries);
-                            rangeHeader.Ranges.Add(new RangeItemHeaderValue(long.Parse(range[0]), range.Length > 1 ? long.Parse(range[1]) : null));
-                        }
-                    }
+                    rangeHeader = ParseRangeHeader(Request);
                 }
                 var client = httpClientFactory.CreateClient("proxy");
                 var message = new HttpRequestMessage(HttpMethod.Get, uriString);
@@ -389,6 +387,22 @@ namespace Void.EXStremio.Web.Controllers {
 
                 return new FileStreamResult(await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentType.MediaType);
             }
+        }
+
+        static RangeHeaderValue ParseRangeHeader(HttpRequest request) {
+            if (!request.Headers.TryGetValue("Range", out var rangeValues)) { return null; }
+
+            var rangeHeader = new RangeHeaderValue();
+            foreach (var rangeString in rangeValues) {
+                var parts = rangeString.Replace("bytes=", "").Split('-', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 0 || !long.TryParse(parts[0], out var start)) { continue; }
+
+                long end = 0;
+                if (parts.Length > 1 && !long.TryParse(parts[1], out end)) { continue; }
+                rangeHeader.Ranges.Add(new RangeItemHeaderValue(start, parts.Length > 1 ? end : (long?)null));
+            }
+
+            return rangeHeader.Ranges.Count > 0 ? rangeHeader : null;
         }
     }
 }

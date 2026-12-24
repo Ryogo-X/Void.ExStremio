@@ -15,7 +15,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
                 .Replace("type", type);
             var uri = new Uri(uriString);
 
-            using (var client = httpClientFactory.CreateClient()) {
+            { var client = httpClientFactory.CreateClient();
                 var response = await client.GetFromJsonAsync<MetaResponse<ExtendedMeta>>(uri);
 
                 return response?.Meta;

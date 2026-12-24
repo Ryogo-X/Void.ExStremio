@@ -12,7 +12,7 @@ namespace Void.EXStremio.Utility {
         public event Action ProcessStarted;
         public event Action ProcessExited;
 
-        Task watcherTask = Task.CompletedTask;
+        CancellationTokenSource cts;
         public bool IsProcessRunning { get; private set; }
         public bool IsWatching { get; private set; }
 
@@ -21,34 +21,45 @@ namespace Void.EXStremio.Utility {
         }
 
         public void StartWatching() {
+            if (IsWatching) { return; }
+
             IsWatching = true;
-            Task.Run(() => {
-                while (true) {
+            cts = new CancellationTokenSource();
+            var token = cts.Token;
+            Task.Run(async () => {
+                while (!token.IsCancellationRequested) {
+                    using var process = GetProcess();
                     var wasRunning = IsProcessRunning;
-                    var process = GetProcess();
                     IsProcessRunning = process != null;
 
                     if (!wasRunning && IsProcessRunning) {
                         ProcessStarted?.Invoke();
-                        process.WaitForExit();
-
+                        try {
+                            await process.WaitForExitAsync(token);
+                        } catch (OperationCanceledException) { }
                         continue;
                     } else if (wasRunning && !IsProcessRunning) {
                         ProcessExited?.Invoke();
                     }
 
-                    Thread.Sleep(1000);
+                    try {
+                        await Task.Delay(1000, token);
+                    } catch (OperationCanceledException) { }
                 }
             });
         }
 
         public void StopWatching() {
             IsWatching = false;
+            cts?.Cancel();
         }
 
         public void RunProcess() {
             var process = GetProcess();
-            if (process != null) { return; }
+            if (process != null) {
+                process.Dispose();
+                return;
+            }
 
             Process.Start(exePath);
         }
@@ -56,6 +67,7 @@ namespace Void.EXStremio.Utility {
         public void StopProcess() {
             var process = GetProcess();
             process?.Kill(true);
+            process?.Dispose();
         }
 
         Process GetProcess() {

@@ -43,7 +43,7 @@ namespace Void.EXStremio.Web.Providers.Media {
         }
 
         protected async Task<MediaStream[]> GetDashPlaylistStreams(Uri playlistUri) {
-            using (var client = GetHttpClient()) {
+            { var client = GetHttpClient();
                 var xml = await client.GetStringAsync(playlistUri);
                 var document = XDocumentExt.Load(xml);
                 var videoSet = document.Root.Descendants().First(x => x.Name.LocalName == "AdaptationSet" && x.Attribute("contentType").Value == "video");
@@ -68,7 +68,7 @@ namespace Void.EXStremio.Web.Providers.Media {
         protected async Task<MediaStream[]> GetHlsPlaylistStreams(Uri playlistUri, bool proxyStream = true) {
             var streams = new List<MediaStream>();
 
-            using (var client = GetHttpClient()) {
+            { var client = GetHttpClient();
                 var response = await client.GetAsync(playlistUri);
                 // uri might change after redirect
                 playlistUri = response.RequestMessage.RequestUri;
@@ -134,7 +134,7 @@ namespace Void.EXStremio.Web.Providers.Media {
         }
 
         protected async Task<string> GetDashPlaylist(Uri playlistUri, string quality, string[] audioTracks = null) {
-            using (var client = GetHttpClient()) {
+            { var client = GetHttpClient();
                 var content = await client.GetStringAsync(playlistUri);
                 var document = XDocumentExt.Load(content);
                 var videoSet = document.Root.Descendants().First(x => x.Name.LocalName == "AdaptationSet" && x.Attribute("contentType").Value == "video");
@@ -160,7 +160,7 @@ namespace Void.EXStremio.Web.Providers.Media {
         }
 
         protected async Task<string> GetHlsPlaylist(Uri playlistUri, string quality, string[] audioTracks = null) {
-            using (var client = GetHttpClient()) {
+            { var client = GetHttpClient();
                 var content = await client.GetStringAsync(playlistUri);
                 var lines = content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
 

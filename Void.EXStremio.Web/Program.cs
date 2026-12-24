@@ -59,6 +59,9 @@ namespace Void.EXStremio.Web {
                     if (error != null) {
                         Console.WriteLine($"{DateTime.Now.ToString("HH:mm:ss")}: [ERROR]\n{error.Message}\n{error.StackTrace}");
                     }
+
+                    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                    await context.Response.WriteAsJsonAsync(new { error = error?.Message ?? "Internal server error." });
                 });
             });
 

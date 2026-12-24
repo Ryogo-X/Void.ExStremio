@@ -24,7 +24,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
             if (!id.StartsWith(PREFIX)) { throw new InvalidOperationException($"{nameof(KinopoiskMetaProvider)} does not support id: {id}"); }
             id = id.Replace(PREFIX, "");
 
-            using (var client = httpClientFactory.CreateClient(KinopoiskCatalogProvider.HTTP_CLIENT_KEY)) {
+            { var client = httpClientFactory.CreateClient(KinopoiskCatalogProvider.HTTP_CLIENT_KEY);
                 var searchSuggestQuery = new GetDetailsQuery(int.Parse(id));
                 var query = searchSuggestQuery.GetQuery();
                 var queryString = JsonSerializer.Serialize(query, new JsonSerializerOptions() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });

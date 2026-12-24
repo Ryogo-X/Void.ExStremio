@@ -79,7 +79,8 @@ namespace Void.EXStremio.ViewModels {
         }
 
         void OnSave(object arg) {
-            var config = new Config();
+            // load the existing config so fields not edited in this dialog (api keys) are preserved
+            var config = Config.Load() ?? new Config();
             config.StremioExePath = ExecutablePath;
             config.StartStremio = StartStremio;
             config.CloseStremio = CloseStremio;

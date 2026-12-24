@@ -17,7 +17,7 @@ namespace Void.EXStremio.Web.Providers.Catalog {
         }
 
         public async Task<CatalogResponse<KinopoiskMeta>> GetAsync(string type, string searchQuery) {
-            using (var client = httpClientFactory.CreateClient(HTTP_CLIENT_KEY)) {
+            { var client = httpClientFactory.CreateClient(HTTP_CLIENT_KEY);
                 var searchSuggestQuery = new SearchSuggestQuery(searchQuery);
                 var query = searchSuggestQuery.GetQuery();
                 var queryString = JsonSerializer.Serialize(query, new JsonSerializerOptions() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
