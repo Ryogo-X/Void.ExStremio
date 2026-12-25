@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using Void.EXStremio.Web.Providers.Cdp;
+using Void.EXStremio.Web.Services;
 
 namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
     // Loads the Alloha TV player page in a tab of the shared browser and captures the /bnsi

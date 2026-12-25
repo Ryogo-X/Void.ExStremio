@@ -2,8 +2,8 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Models;
-using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
+using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Tests.Integration {

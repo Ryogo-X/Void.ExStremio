@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Void.EXStremio.Web.Providers.Cdp {
+namespace Void.EXStremio.Web.Services {
     // A page lease on the shared browser: one tab (target) with its own flattened cdp session.
     // Disposing the lease closes just this tab - the browser process outlives it.
     class CdpPage : IAsyncDisposable {

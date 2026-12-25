@@ -6,7 +6,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace Void.EXStremio.Web.Providers.Cdp {
+namespace Void.EXStremio.Web.Services {
     // One headless edge shared by every browser-dependent provider: lazy-launched on first
     // use, kept alive with a persistent profile (so site cookies - e.g. zetflix's wd_approval -
     // survive across requests), each request gets a CdpPage lease (its own tab + flattened

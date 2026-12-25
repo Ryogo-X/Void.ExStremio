@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
-using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.Zetflix.Models;
 using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;

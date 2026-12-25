@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Void.EXStremio.Web.Providers.Cdp;
+using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
 

@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Void.EXStremio.Web.Providers.Cdp;
+using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 
 namespace Void.EXStremio.Web.Tests.Unit {

@@ -5,7 +5,6 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Void.EXStremio.Web.Models;
-using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
 using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;

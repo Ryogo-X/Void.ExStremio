@@ -12,7 +12,6 @@ using Microsoft.Net.Http.Headers;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
-using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.LordFilm;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
