@@ -8,8 +8,10 @@ namespace Void.EXStremio.Web.Services {
     // so every fetch goes back through /stream/proxy.
     public class PlaylistRewriter {
         // the query string belongs to the uri - cdns sign variants/segments with it, so it has to
-        // travel inside the base64 (leftover text after the proxy url would be dropped by the route)
-        const string PlaylistUriRegex = "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)(\\?[^\\s\"\n]*)?|http://[^\n\"]*|https://[^\n\"]*))";
+        // travel inside the base64 (leftover text after the proxy url would be dropped by the route).
+        // the last alternative catches extension-less root-relative variant uris (vk okcdn masters
+        // carry /expires/.../video/ lines the extension alternatives can't latch onto)
+        const string PlaylistUriRegex = "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)(\\?[^\\s\"\n]*)?|http://[^\n\"]*|https://[^\n\"]*|/(?![^\n\"]*#)[^\\s\"'\n]+))";
 
         readonly IHttpClientFactory httpClientFactory;
         readonly IServiceProvider serviceProvider;
@@ -30,8 +32,11 @@ namespace Void.EXStremio.Web.Services {
             if (resolvedUri.EndsWith(".ts")) { return false; }
             if (resolvedUri.EndsWith(".m3u8")) { return true; }
 
+            // the cdn edges spell the mpegurl media types differently (vk okcdn answers
+            // "application/x-mpegURL") - compare case-insensitively
             var mediaType = headResponse.Content.Headers.ContentType?.MediaType;
-            return mediaType == "application/vnd.apple.mpegurl" || mediaType == "application/x-mpegurl";
+            return string.Equals(mediaType, "application/vnd.apple.mpegurl", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mediaType, "application/x-mpegurl", StringComparison.OrdinalIgnoreCase);
         }
 
         public async Task<(byte[] Content, string ContentType, int StatusCode)> FetchRewrittenAsync(HttpRequest request, string uriString, CancellationToken cancellationToken = default) {

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Net.Http.Headers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
+using Void.EXStremio.Web.Providers.Media.VideoHub;
 
 namespace Void.EXStremio.Web.Tests.Unit {
     // Regression: ConfigureHttpClientDefaults adds a browser User-Agent to every factory client.
@@ -50,6 +51,14 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
             Assert.Equal(FirefoxUA, UserAgentOf(client));
             Assert.Equal(TimeSpan.FromSeconds(45), client.Timeout);
+        }
+
+        [Fact]
+        public void VideoHubClient_SingleChromeUserAgent() {
+            var client = CreateFactory().CreateClient(nameof(VideoHubCdnProvider));
+
+            // vk okcdn 400s the firefox baseline and plapi 403s non-browser uas
+            Assert.Equal(ChromeUA, UserAgentOf(client));
         }
     }
 }

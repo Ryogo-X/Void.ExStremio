@@ -25,7 +25,9 @@ namespace Void.EXStremio.Web.Tests.Unit {
             }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
                 var response = new HttpResponseMessage(statusCode) {
-                    Content = new StringContent(content, Encoding.UTF8, contentType ?? "text/plain")
+                    Content = new StringContent(content, Encoding.UTF8, contentType ?? "text/plain"),
+                    // IsPlaylistAsync reads the resolved uri off the response's request message
+                    RequestMessage = request
                 };
                 // a null contentType simulates a response with no Content-Type header at all
                 if (contentType == null) { response.Content.Headers.ContentType = null; }
@@ -77,6 +79,33 @@ namespace Void.EXStremio.Web.Tests.Unit {
             // absolute uri proxied as-is
             Assert.Contains(ProxyFor("http://cdn.example.com/1080p/index.m3u8"), result);
             Assert.Equal("application/vnd.apple.mpegurl", contentType);
+        }
+
+        [Theory]
+        [InlineData("application/x-mpegURL", true)]
+        [InlineData("application/x-mpegurl", true)]
+        [InlineData("application/vnd.apple.mpegurl", true)]
+        [InlineData("text/plain", false)]
+        public async Task IsPlaylistAsync_UnknownExtension_DetectsMpegurlCaseInsensitively(string contentType, bool expected) {
+            // vk okcdn masters answer "application/x-mpegURL" - the detection must not be
+            // case-sensitive, or the master would be served raw and its relative variants broken
+            var rewriter = CreateRewriter("", contentType);
+            Assert.Equal(expected, await rewriter.IsPlaylistAsync("https://cdn.example.com/video.m3u8?cmd=videoPlayerCdn"));
+        }
+
+        [Fact]
+        public async Task FetchRewritten_RewritesExtensionlessRootRelativeVariants() {
+            // vk okcdn masters carry variants like /expires/.../video/ - no extension for the
+            // first regex alternative to latch onto
+            var playlist = "#EXTM3U\n" +
+                           "#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1280x720\n" +
+                           "/expires/123/srcIp/1.2.3.4/type/2/sig/abc/video/\n";
+            var rewriter = CreateRewriter(playlist);
+
+            var (content, _, _) = await rewriter.FetchRewrittenAsync(CreateRequest(), "https://cdn.example.com/video.m3u8?cmd=x");
+            var result = Encoding.UTF8.GetString(content);
+
+            Assert.Contains(ProxyFor("https://cdn.example.com/expires/123/srcIp/1.2.3.4/type/2/sig/abc/video/"), result);
         }
 
         [Fact]
