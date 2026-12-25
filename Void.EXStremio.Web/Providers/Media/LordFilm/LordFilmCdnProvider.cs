@@ -210,13 +210,19 @@ namespace Void.EXStremio.Web.Providers.Media.LordFilm {
             var page = await session.FetchPage(postUri, cancellationToken);
             if (string.IsNullOrWhiteSpace(page)) { return null; }
 
-            var embedMatch = Regex.Match(page, "//api\\.(?:datavex|nextembed)\\.ws/embed/(?:movie|serial|embed)/(?<id>[0-9]+)", RegexOptions.IgnoreCase);
-            if (!embedMatch.Success) {
+            // the post page embeds the player as <iframe src="//api.datavex.ws/embed/...">;
+            // the id is read from the element src attributes, the raw page text is the fallback
+            var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(page);
+            var embedId = doc.QuerySelectorAll("[src]")
+                .Select(x => Regex.Match(x.GetAttribute("src") ?? "", "//api\\.(?:datavex|nextembed)\\.ws/embed/(?:movie|serial|embed)/(?<id>[0-9]+)", RegexOptions.IgnoreCase))
+                .FirstOrDefault(m => m.Success)?.Groups["id"].Value
+                ?? Regex.Match(page, "//api\\.(?:datavex|nextembed)\\.ws/embed/(?:movie|serial|embed)/(?<id>[0-9]+)", RegexOptions.IgnoreCase).Groups["id"].Value;
+            if (string.IsNullOrEmpty(embedId)) {
                 logger.LogWarning("LordFilm: no player embed found on {Post}", postUri);
                 return null;
             }
 
-            var embedUrl = "https://api.datavex.ws/embed/movie/" + embedMatch.Groups["id"].Value;
+            var embedUrl = "https://api.datavex.ws/embed/movie/" + embedId;
             var embedHtml = await session.Fetch(embedUrl, cancellationToken);
             if (string.IsNullOrWhiteSpace(embedHtml)) { return null; }
 
@@ -423,20 +429,17 @@ namespace Void.EXStremio.Web.Providers.Media.LordFilm {
             var items = new List<LordFilmSearchItem>();
             if (string.IsNullOrEmpty(html)) { return items.ToArray(); }
 
-            var chunks = Regex.Split(html, "<div class=\"th-item\">");
+            var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+            foreach (var item in doc.QuerySelectorAll("div.th-item")) {
+                var href = item.QuerySelector("[class^='th-in'][href]")?.GetAttribute("href");
+                if (string.IsNullOrWhiteSpace(href) || !href.StartsWith("http", StringComparison.OrdinalIgnoreCase)) { continue; }
 
-            for (var i = 1; i < chunks.Length; i++) {
-                var block = chunks[i];
-
-                var href = Regex.Match(block, "class=\"th-in[^\"]*\"\\s+href=\"(https?://[^\"]+)\"");
-                if (!href.Success) { continue; }
-
-                var name = Regex.Match(block, "class=\"th-title\">([^<]*)</div>").Groups[1].Value;
-                var year = Regex.Match(block, "class=\"th-series\">([^<]*)</div>").Groups[1].Value;
+                var name = item.QuerySelector(".th-title")?.TextContent ?? "";
+                var year = item.QuerySelector(".th-series")?.TextContent ?? "";
 
                 items.Add(new LordFilmSearchItem() {
-                    Uri = href.Groups[1].Value,
-                    Name = System.Net.WebUtility.HtmlDecode(name).Trim(),
+                    Uri = href,
+                    Name = name.Trim(),
                     Year = year.Trim()
                 });
             }

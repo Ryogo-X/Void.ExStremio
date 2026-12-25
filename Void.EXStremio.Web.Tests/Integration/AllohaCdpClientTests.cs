@@ -64,11 +64,11 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.True(pageResponse.IsSuccessStatusCode, $"page fetch failed: {(int)pageResponse.StatusCode}");
             var html = await pageResponse.Content.ReadAsStringAsync();
 
-            var metaMatch = Regex.Match(html, "<meta[^>]*viewporti[^>]*>");
-            Assert.True(metaMatch.Success, "no viewporti meta in the player page");
-            var contentMatch = Regex.Match(metaMatch.Value, "content=[\"']([^\"']+)[\"']");
-            Assert.True(contentMatch.Success, "no content attribute on the viewporti meta");
-            var blob = contentMatch.Groups[1].Value;
+            var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+            var meta = doc.QuerySelector("meta[name='viewporti']");
+            Assert.NotNull(meta);
+            var blob = meta!.GetAttribute("content");
+            Assert.False(string.IsNullOrEmpty(blob), "no content attribute on the viewporti meta");
             Assert.Equal(88, blob.Length);
 
             var fileMatch = Regex.Match(html, "\"active\":\\{\\s*\"id\":\\s*(\\d+)");

@@ -113,7 +113,8 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             var vType = Regex.Match(html, "vInfo\\.type\\s*=\\s*'([^']+)'").Groups[1].Value;
             var vHash = Regex.Match(html, "vInfo\\.hash\\s*=\\s*'([^']+)'").Groups[1].Value;
             var vId = Regex.Match(html, "vInfo\\.id\\s*=\\s*'([^']+)'").Groups[1].Value;
-            var scriptSrc = Regex.Match(html, "<script[^>]*src=\"(/assets/js/[^\"]+)\"").Groups[1].Value;
+            var doc = await new AngleSharp.Html.Parser.HtmlParser().ParseDocumentAsync(html, cancellationToken);
+            var scriptSrc = doc.QuerySelector("script[src^='/assets/js/']")?.GetAttribute("src") ?? "";
             if (!urlParamsMatch.Success || vHash == "" || vId == "" || scriptSrc == "") {
                 logger.LogWarning("Kodik: embed {EmbedUrl} is missing player data", embedUrl);
                 return null;

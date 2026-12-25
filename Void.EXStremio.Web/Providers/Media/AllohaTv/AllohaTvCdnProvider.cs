@@ -363,17 +363,15 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 }
                 var html = await pageResponse.Content.ReadAsStringAsync();
 
-                // signed blob: <meta name="viewporti" content="...88 chars..."> (attr order may vary)
-                var metaMatch = Regex.Match(html, "<meta[^>]*viewporti[^>]*>");
-                if (!metaMatch.Success) {
+                // signed blob: <meta name="viewporti" content="...88 chars...">
+                var doc = await new AngleSharp.Html.Parser.HtmlParser().ParseDocumentAsync(html, cancellationToken);
+                var meta = doc.QuerySelector("meta[name='viewporti']")
+                    ?? doc.QuerySelectorAll("meta").FirstOrDefault(m => m.GetAttribute("content")?.Length == 88);
+                if (meta == null) {
                     logger.LogWarning("[ALLOHA] programmatic: no viewporti meta, html len={HtmlLength}", html.Length);
                     return null;
                 }
-                var contentMatch = Regex.Match(metaMatch.Value, "content=[\"']([^\"']+)[\"']");
-                if (!contentMatch.Success) {
-                    contentMatch = Regex.Match(metaMatch.Value, "[\"']([^\"']+)[\"'][^>]*viewporti");
-                }
-                var blob = contentMatch.Success ? contentMatch.Groups[1].Value : null;
+                var blob = meta.GetAttribute("content");
                 if (string.IsNullOrEmpty(blob) || blob.Length != 88) {
                     logger.LogWarning("[ALLOHA] programmatic: bad blob len={BlobLength}", blob?.Length);
                     return null;
