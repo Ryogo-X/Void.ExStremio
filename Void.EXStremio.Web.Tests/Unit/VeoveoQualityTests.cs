@@ -56,7 +56,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
             Assert.Equal([0, 1080, 1080, 576], streams.Select(s => s.Quality).ToArray());
             Assert.Equal(
                 ["Эпизод 1 [Оригинал]", "Эпизод 1 [Default]", "Эпизод 1 [1080p]", "Эпизод 1"],
-                streams.Select(s => s.Title).ToArray());
+                streams.Select(s => s.Title!).ToArray());
             Assert.Equal("[VeoVeo]\n[1080p]", streams[1].Name);
             Assert.All(streams, s => Assert.Equal("veoveo", s.CdnName));
         }

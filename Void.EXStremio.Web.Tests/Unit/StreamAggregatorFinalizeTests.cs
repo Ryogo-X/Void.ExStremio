@@ -69,7 +69,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
             // Alpha is the first provider for cdn "x"; Beta's streams are removed
             Assert.All(result, s => Assert.Equal("Alpha", s.ProviderName));
-            Assert.Equal(1, result.Count);
+            Assert.Single(result);
         }
 
         [Fact]
