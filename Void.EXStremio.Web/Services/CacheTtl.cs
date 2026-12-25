@@ -13,6 +13,8 @@ namespace Void.EXStremio.Web.Services {
         public static readonly TimeSpan Search = TimeSpan.FromHours(4);
         // alloha edge-derived streams/playlists: tokens expire fast
         public static readonly TimeSpan Edge = TimeSpan.FromMinutes(2);
+        // provider stream urls whose cdn signatures expire within hours (kodik solodcdn)
+        public static readonly TimeSpan Stream = TimeSpan.FromHours(1);
 
         // uniform entry weight; the cache's SizeLimit counts these
         public const long EntrySize = 1;

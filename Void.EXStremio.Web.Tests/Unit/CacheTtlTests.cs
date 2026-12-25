@@ -47,6 +47,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
         public void CacheTtl_Durations_MatchDocumentedLifetimes() {
             Assert.Equal(TimeSpan.FromMinutes(1), CacheTtl.Negative);
             Assert.Equal(TimeSpan.FromMinutes(2), CacheTtl.Edge);
+            Assert.Equal(TimeSpan.FromHours(1), CacheTtl.Stream);
             Assert.Equal(TimeSpan.FromHours(12), CacheTtl.Meta);
             Assert.Equal(TimeSpan.FromHours(4), CacheTtl.Search);
             Assert.Equal(TimeSpan.FromHours(24), CacheTtl.Id);
