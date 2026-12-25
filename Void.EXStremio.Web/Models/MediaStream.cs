@@ -57,6 +57,10 @@ namespace Void.EXStremio.Web.Models {
         // audio/translation track name
         public string? Translation { get; set; }
 
+        // shallow copy: StreamAggregator.Finalize replaces Url/BehaviorHints on the copy, so a
+        // provider's cached instance (relative urls) stays untouched for requests from other hosts
+        public MediaStream Clone() => (MediaStream)MemberwiseClone();
+
         public string? GetOriginalUrl() {
             var uri = Regex.Match(Url ?? "", "/stream/play/(?<uri>[^?]+)\\?").Groups["uri"].Value;
             if (!string.IsNullOrEmpty(uri)) {

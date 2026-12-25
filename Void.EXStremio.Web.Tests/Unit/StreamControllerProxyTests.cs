@@ -46,6 +46,9 @@ namespace Void.EXStremio.Web.Tests.Unit {
                 serviceProvider.GetRequiredService<ILogger<StreamController>>());
 
             var context = new DefaultHttpContext();
+            // UrlBuilder.AbsoluteUrl needs a scheme/host to absolutize rewritten playlist uris
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("localhost:5000");
             controller.ControllerContext = new ControllerContext { HttpContext = context };
             return (controller, context);
         }
@@ -83,6 +86,36 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var file = Assert.IsType<FileStreamResult>(result);
             Assert.Equal("application/octet-stream", file.ContentType);
             Assert.Equal(200, context.Response.StatusCode);
+        }
+
+        [Fact]
+        public async Task Proxy_PlaylistUpstreamOk_RewritesAndForwards200() {
+            var playlist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttp://cdn.example.com/1080p/index.m3u8\n";
+            var (controller, context) = CreateController(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(playlist, Encoding.UTF8, "application/vnd.apple.mpegurl")
+            }));
+
+            // .m3u8 extension - IsPlaylistAsync detects it without probing, so the stub is hit once
+            var result = await controller.Proxy(ProxyUrl("https://cdn.example.com/master.m3u8"), CancellationToken.None);
+
+            var file = Assert.IsType<FileContentResult>(result);
+            Assert.Equal(200, context.Response.StatusCode);
+            Assert.Contains(ProxyUrl("http://cdn.example.com/1080p/index.m3u8"), Encoding.UTF8.GetString(file.FileContents));
+        }
+
+        [Fact]
+        public async Task Proxy_PlaylistUpstreamNotFound_ForwardsStatusAndUnrewrittenBody() {
+            var (controller, context) = CreateController(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound) {
+                Content = new StringContent("<html>playlist gone</html>", Encoding.UTF8, "text/html")
+            }));
+
+            var result = await controller.Proxy(ProxyUrl("https://cdn.example.com/master.m3u8"), CancellationToken.None);
+
+            // the upstream 404 must not be masked as 200, and the error page must not be proxified
+            var file = Assert.IsType<FileContentResult>(result);
+            Assert.Equal(404, context.Response.StatusCode);
+            Assert.Equal("text/html", file.ContentType);
+            Assert.Equal("<html>playlist gone</html>", Encoding.UTF8.GetString(file.FileContents));
         }
 
         [Fact]

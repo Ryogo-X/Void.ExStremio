@@ -62,14 +62,16 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
-        public async Task GetStreams_Series_Episode_ReturnsProxiedHls() {
+        public async Task GetStreams_Series_Episode_ReturnsOneStreamPerVariant() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp404900", season: 1, episode: 1); // Breaking Bad S1E1
 
-            Assert.Single(streams);
-            var original = DecodeStreamUrl(streams[0].Url);
-            Assert.StartsWith("https://api.rstprgapipt.com/content-router/", original);
-            Assert.Contains(".m3u8", original);
+            // the episode has an hls "original" variant and a WEB_DL mp4 variant
+            Assert.NotEmpty(streams);
+            Assert.All(streams, s => Assert.StartsWith("https://api.rstprgapipt.com/", DecodeStreamUrl(s.Url)));
+            // the WEB_DL variant maps to 1080p, the unlabeled hls variant stays unknown
+            Assert.Contains(streams, s => s.Quality == 1080);
+            Assert.All(streams, s => Assert.True(s.Quality is 0 or 1080, $"unexpected quality: {s.Quality}"));
         }
     }
 }

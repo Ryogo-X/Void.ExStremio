@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.AspNetCore.Mvc;
@@ -76,7 +76,11 @@ namespace Void.EXStremio.Web.Controllers {
 
             FileResult file;
             if (media is StreamMediaSource streamMedia) {
-                file = File(streamMedia.Stream, streamMedia.ContentType, true);
+                // the provider already forwarded the request's Range header upstream and returns
+                // exactly that slice (ContentRange/AcceptRanges describe it). MVC range processing
+                // would re-apply the request range against the already-partial stream and 416 it,
+                // so keep it off and rely on the headers set below
+                file = File(streamMedia.Stream, streamMedia.ContentType, false);
 
                 if (!string.IsNullOrWhiteSpace(streamMedia.AcceptRanges)) {
                     Response.Headers.Append("Accept-Ranges", streamMedia.AcceptRanges);
@@ -85,7 +89,10 @@ namespace Void.EXStremio.Web.Controllers {
                     Response.Headers.Append("Content-Range", streamMedia.ContentRange);
                     Response.StatusCode = (int)HttpStatusCode.PartialContent;
                 }
-                Response.Headers.Append("Content-Length", streamMedia.ContentLength.ToString());
+                // unknown upstream length (chunked) must stay header-less, not Content-Length: 0
+                if (streamMedia.ContentLength.HasValue) {
+                    Response.Headers.Append("Content-Length", streamMedia.ContentLength.Value.ToString());
+                }
             } else if (media is PlaylistMediaSource playlistMedia) {
                 file = File(playlistMedia.Content, playlistMedia.ContentType);
             } else {
@@ -103,7 +110,9 @@ namespace Void.EXStremio.Web.Controllers {
             }
 
             if (await playlistRewriter.IsPlaylistAsync(uriString, cancellationToken)) {
-                var (content, contentType) = await playlistRewriter.FetchRewrittenAsync(Request, uriString, cancellationToken);
+                var (content, contentType, statusCode) = await playlistRewriter.FetchRewrittenAsync(Request, uriString, cancellationToken);
+                // forward the upstream status (404/500 etc.) instead of masking failures as 200
+                Response.StatusCode = statusCode;
                 return new FileContentResult(content, contentType);
             }
 

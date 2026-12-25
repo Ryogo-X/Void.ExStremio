@@ -23,7 +23,7 @@ namespace Void.EXStremio.Web.Services {
 
             // unknown extension - probe the resolved url
             var client = httpClientFactory.CreateClient("proxy");
-            var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             var resolvedUri = headResponse.RequestMessage!.RequestUri!.OriginalString;
             if (resolvedUri.EndsWith(".ts")) { return false; }
             if (resolvedUri.EndsWith(".m3u8")) { return true; }
@@ -32,40 +32,46 @@ namespace Void.EXStremio.Web.Services {
             return mediaType == "application/vnd.apple.mpegurl" || mediaType == "application/x-mpegurl";
         }
 
-        public async Task<(byte[] Content, string ContentType)> FetchRewrittenAsync(HttpRequest request, string uriString, CancellationToken cancellationToken = default) {
+        public async Task<(byte[] Content, string ContentType, int StatusCode)> FetchRewrittenAsync(HttpRequest request, string uriString, CancellationToken cancellationToken = default) {
             var client = httpClientFactory.CreateClient("proxy");
-            var response = await client.GetAsync(uriString, cancellationToken);
-            var playlist = await response.Content.ReadAsStringAsync();
+            using var response = await client.GetAsync(uriString, cancellationToken);
+            var playlist = await response.Content.ReadAsStringAsync(cancellationToken);
 
-            var matches = Regex.Matches(playlist, PlaylistUriRegex);
-            if (matches.Count > 0) {
-                // relative uris are resolved against the playlist uri by the provider that knows the cdn
-                var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()
-                    .OfType<IProxifiedMediaProvider>()
-                    .FirstOrDefault(x => x.CanHandleUri(uriString));
+            // only a successful response is a playlist worth rewriting - an error page (404/500)
+            // is passed through as-is and the controller forwards its status
+            if (response.IsSuccessStatusCode) {
+                var matches = Regex.Matches(playlist, PlaylistUriRegex);
+                if (matches.Count > 0) {
+                    // relative uris are resolved against the playlist uri by the provider that knows the cdn
+                    var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()
+                        .OfType<IProxifiedMediaProvider>()
+                        .FirstOrDefault(x => x.CanHandleUri(uriString));
 
-                foreach (Match match in matches) {
-                    var rawUri = match.Groups["uri"].Value.Trim();
-                    var cdnUri = rawUri;
-                    if (!cdnUri.StartsWith("http")) {
-                        if (proxifiedProvider != null) {
-                            cdnUri = proxifiedProvider.ToAbsoluteUri(uriString, cdnUri);
-                        } else {
-                            cdnUri = new Uri(new Uri(uriString), cdnUri).ToString();
+                    foreach (Match match in matches) {
+                        var rawUri = match.Groups["uri"].Value.Trim();
+                        var cdnUri = rawUri;
+                        if (!cdnUri.StartsWith("http")) {
+                            if (proxifiedProvider != null) {
+                                cdnUri = proxifiedProvider.ToAbsoluteUri(uriString, cdnUri);
+                            } else {
+                                cdnUri = new Uri(new Uri(uriString), cdnUri).ToString();
+                            }
                         }
-                    }
 
-                    var url = UrlBuilder.AbsoluteUrl(request, "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(cdnUri))).ToString();
-                    playlist = playlist.Replace(rawUri, url);
+                        var url = UrlBuilder.AbsoluteUrl(request, "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(cdnUri))).ToString();
+                        playlist = playlist.Replace(rawUri, url);
+                    }
                 }
             }
 
             var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (string.IsNullOrEmpty(mediaType) || !mediaType.Contains(".mpegurl")) {
+            if (response.IsSuccessStatusCode && (string.IsNullOrEmpty(mediaType) || !mediaType.Contains(".mpegurl"))) {
                 mediaType = "application/vnd.apple.mpegurl";
             }
+            // an error page without a content type falls back like the non-playlist proxy path
+            mediaType ??= "application/octet-stream";
 
-            return (Encoding.UTF8.GetBytes(playlist), mediaType);
+            return (Encoding.UTF8.GetBytes(playlist), mediaType, (int)response.StatusCode);
         }
     }
 }

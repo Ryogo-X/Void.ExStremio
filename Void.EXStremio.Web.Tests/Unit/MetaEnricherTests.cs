@@ -1,3 +1,4 @@
+using System.Threading;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -5,85 +6,145 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Services;
 
 namespace Void.EXStremio.Web.Tests.Unit {
-    // Unit tests: the base-meta fallback chain in MetaEnricher.GetBaseMetaAsync -
-    // provider order, circuit breaker skips and the negative-cache path.
+    // MetaEnricher resolves base meta (fallback chain) and enrichment (parallel), caching both.
+    // A failed base lookup is negative-cached as an empty meta; substanceless enriched meta is
+    // not cached so the next request retries enrichment.
     public class MetaEnricherTests {
-        class StubMetaProvider : IMetadataProvider {
-            readonly Func<string, string, Task<ExtendedMeta?>> handler;
-            public int CallCount;
-
-            public StubMetaProvider(Func<string, string, Task<ExtendedMeta?>> handler) {
-                this.handler = handler;
-            }
-
+        class CountingMetaProvider : IMetadataProvider {
+            public int Calls;
+            readonly Func<string, ExtendedMeta?> factory;
+            public CountingMetaProvider(Func<string, ExtendedMeta?> factory) { this.factory = factory; }
             public Task<ExtendedMeta?> GetMetadataAsync(string type, string id, CancellationToken cancellationToken = default) {
-                CallCount++;
-                return handler(type, id);
+                Interlocked.Increment(ref Calls);
+                return Task.FromResult(factory(id));
             }
         }
 
-        static MetaEnricher CreateEnricher(ProviderCircuitBreaker? circuitBreaker, params IMetadataProvider[] providers) {
+        class CountingEnrichProvider : IAdditionalMetadataProvider {
+            public int Calls;
+            readonly Func<string, bool> canGet;
+            readonly Func<string, ExtendedMeta?> factory;
+            public CountingEnrichProvider(Func<string, bool> canGet, Func<string, ExtendedMeta?> factory) {
+                this.canGet = canGet;
+                this.factory = factory;
+            }
+            public bool CanGetAdditionalMetadata(string id) => canGet(id);
+            public Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id, CancellationToken cancellationToken = default) {
+                Interlocked.Increment(ref Calls);
+                return Task.FromResult(factory(id));
+            }
+        }
+
+        static ExtendedMeta Meta(string? name, params string[] altTitles) {
+            var meta = new ExtendedMeta { Name = name };
+            foreach (var alt in altTitles) { meta.AlternativeTitles.Add(alt); }
+            return meta;
+        }
+
+        static (MetaEnricher enricher, ProviderCircuitBreaker breaker) CreateEnricher(
+            ProviderCircuitBreaker breaker,
+            params object[] providers) {
             var services = new ServiceCollection();
             services.AddLogging();
             foreach (var provider in providers) {
-                services.AddSingleton<IMetadataProvider>(provider);
+                if (provider is IMetadataProvider meta) { services.AddSingleton(meta); }
+                if (provider is IAdditionalMetadataProvider enrich) { services.AddSingleton(enrich); }
             }
             var serviceProvider = services.BuildServiceProvider();
-            var cache = new MemoryCache(new MemoryCacheOptions());
-            return new MetaEnricher(serviceProvider, cache, circuitBreaker ?? new ProviderCircuitBreaker(), NullLogger<MetaEnricher>.Instance);
+            return (new MetaEnricher(serviceProvider, new MemoryCache(new MemoryCacheOptions()), breaker, NullLogger<MetaEnricher>.Instance), breaker);
         }
 
         [Fact]
-        public async Task GetBaseMetaAsync_ProviderReturnsMeta_CachesAndServesFromCache() {
-            var meta = new ExtendedMeta { Name = "Inception" };
-            var provider = new StubMetaProvider((type, id) => Task.FromResult<ExtendedMeta?>(meta));
-            var enricher = CreateEnricher(null, provider);
+        public async Task GetBaseMeta_Success_CachesAndSkipsProviderOnSecondCall() {
+            var provider = new CountingMetaProvider(_ => Meta("Movie"));
+            var (enricher, _) = CreateEnricher(new ProviderCircuitBreaker(), provider);
 
-            var first = await enricher.GetBaseMetaAsync("movie", "tt1375666");
-            var second = await enricher.GetBaseMetaAsync("movie", "tt1375666");
+            var first = await enricher.GetBaseMetaAsync("movie", "tt1");
+            var second = await enricher.GetBaseMetaAsync("movie", "tt1");
 
-            Assert.Same(meta, first);
-            Assert.Same(meta, second);
-            Assert.Equal(1, provider.CallCount);
+            Assert.Equal("Movie", first!.Name);
+            Assert.Equal("Movie", second!.Name);
+            Assert.Equal(1, provider.Calls);
         }
 
         [Fact]
-        public async Task GetBaseMetaAsync_FirstProviderThrows_FallsBackToSecond() {
-            var meta = new ExtendedMeta { Name = "Inception" };
-            var enricher = CreateEnricher(null,
-                new StubMetaProvider((type, id) => throw new InvalidOperationException("cinemeta down")),
-                new StubMetaProvider((type, id) => Task.FromResult<ExtendedMeta?>(meta)));
+        public async Task GetBaseMeta_AllProvidersNull_NegativeCachesEmptyMeta() {
+            var provider = new CountingMetaProvider(_ => null);
+            var (enricher, _) = CreateEnricher(new ProviderCircuitBreaker(), provider);
 
-            var result = await enricher.GetBaseMetaAsync("movie", "tt1375666");
+            var first = await enricher.GetBaseMetaAsync("movie", "tt1");
+            var second = await enricher.GetBaseMetaAsync("movie", "tt1");
 
-            Assert.Same(meta, result);
+            // failure yields a non-null but substanceless meta, negative-cached
+            Assert.NotNull(first);
+            Assert.Null(first!.Name);
+            Assert.NotNull(second);
+            Assert.Equal(1, provider.Calls); // negative entry cached, provider not re-hit
         }
 
         [Fact]
-        public async Task GetBaseMetaAsync_CircuitOpen_SkipsProvider() {
-            var provider = new StubMetaProvider((type, id) => Task.FromResult<ExtendedMeta?>(new ExtendedMeta { Name = "Inception" }));
-            var circuitBreaker = new ProviderCircuitBreaker();
-            for (var i = 0; i < 3; i++) { circuitBreaker.RecordFailure(provider.GetType().Name); }
-            var enricher = CreateEnricher(circuitBreaker, provider);
+        public async Task GetBaseMeta_FallbackChain_StopsAtFirstSuccess() {
+            var first = new CountingMetaProvider(_ => null);
+            var second = new CountingMetaProvider(_ => Meta("Found"));
+            var (enricher, _) = CreateEnricher(new ProviderCircuitBreaker(), first, second);
 
-            var result = await enricher.GetBaseMetaAsync("movie", "tt1375666");
+            var result = await enricher.GetBaseMetaAsync("movie", "tt1");
 
-            Assert.Equal(0, provider.CallCount);
-            // the negative-cache path returns an empty meta, not null
-            Assert.NotNull(result);
-            Assert.Null(result.Name);
+            Assert.Equal("Found", result!.Name);
+            Assert.Equal(1, first.Calls);
+            Assert.Equal(1, second.Calls);
         }
 
         [Fact]
-        public async Task GetBaseMetaAsync_AllProvidersFail_ReturnsEmptyMeta() {
-            var enricher = CreateEnricher(null,
-                new StubMetaProvider((type, id) => throw new InvalidOperationException("down")),
-                new StubMetaProvider((type, id) => Task.FromResult<ExtendedMeta?>(null)));
+        public async Task GetEnrichedMeta_AppliesEnrichmentAndCaches() {
+            var baseProvider = new CountingMetaProvider(_ => Meta("Movie", "Original Title"));
+            var enrichProvider = new CountingEnrichProvider(_ => true, _ => Meta(null, "Alt From Enrichment"));
+            var (enricher, _) = CreateEnricher(new ProviderCircuitBreaker(), baseProvider, enrichProvider);
 
-            var result = await enricher.GetBaseMetaAsync("movie", "tt1375666");
+            var result = await enricher.GetEnrichedMetaAsync("movie", "tt1", ["tt1"]);
 
-            Assert.NotNull(result);
-            Assert.Null(result.Name);
+            Assert.Equal("Movie", result!.Name);
+            Assert.Contains("Alt From Enrichment", result.AlternativeTitles);
+            // original alt titles survive enrichment
+            Assert.Contains("Original Title", result.AlternativeTitles);
+
+            // second call served from the enriched cache - enrichment not re-run
+            var second = await enricher.GetEnrichedMetaAsync("movie", "tt1", ["tt1"]);
+            Assert.Equal(1, enrichProvider.Calls);
+            Assert.Equal(1, baseProvider.Calls);
+            Assert.Same(result, second);
+        }
+
+        [Fact]
+        public async Task GetEnrichedMeta_NoName_ReturnsNullAndDoesNotCache() {
+            var baseProvider = new CountingMetaProvider(_ => Meta(null));
+            // enrichment runs but contributes no name, so the meta stays substanceless
+            var enrichProvider = new CountingEnrichProvider(_ => true, _ => Meta(null, "Alt"));
+            var (enricher, _) = CreateEnricher(new ProviderCircuitBreaker(), baseProvider, enrichProvider);
+
+            var first = await enricher.GetEnrichedMetaAsync("movie", "tt1", ["tt1"]);
+            var second = await enricher.GetEnrichedMetaAsync("movie", "tt1", ["tt1"]);
+
+            // substanceless meta is not cached, so enrichment is retried on the second call
+            Assert.Null(first);
+            Assert.Null(second);
+            Assert.Equal(2, enrichProvider.Calls);
+            Assert.Equal(1, baseProvider.Calls); // base meta is cached even when empty
+        }
+
+        [Fact]
+        public async Task GetEnrichedMeta_CircuitOpen_SkipsEnrichmentButKeepsBaseMeta() {
+            var baseProvider = new CountingMetaProvider(_ => Meta("Movie"));
+            var enrichProvider = new CountingEnrichProvider(_ => true, _ => Meta(null, "Alt"));
+            var breaker = new ProviderCircuitBreaker();
+            for (var i = 0; i < 3; i++) { breaker.RecordFailure(nameof(CountingEnrichProvider)); }
+            var (enricher, _) = CreateEnricher(breaker, baseProvider, enrichProvider);
+
+            var result = await enricher.GetEnrichedMetaAsync("movie", "tt1", ["tt1"]);
+
+            Assert.Equal("Movie", result!.Name);
+            Assert.DoesNotContain("Alt", result.AlternativeTitles);
+            Assert.Equal(0, enrichProvider.Calls); // open circuit - enrichment skipped
         }
     }
 }

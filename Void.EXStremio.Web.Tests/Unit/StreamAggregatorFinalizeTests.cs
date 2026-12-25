@@ -88,6 +88,38 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
+        public void Finalize_KeepsAlphabeticallyFirstProviderPerCdn_RegardlessOfInputOrder() {
+            // Beta comes first in the list - the Parallel.ForEachAsync completion order that
+            // produced it must not decide the winner
+            var streams = new List<MediaStream> {
+                Stream("x", "Beta", 1080),
+                Stream("x", "Alpha", 1080),
+            };
+
+            var result = StreamAggregator.Finalize(null, streams);
+
+            Assert.Single(result);
+            Assert.Equal("Alpha", result[0].ProviderName);
+        }
+
+        [Fact]
+        public void Finalize_EqualRankStreams_UseDeterministicTieBreakers() {
+            // same cdn + quality: List.Sort is unstable, so the tie must be broken by
+            // name/title/url - here the url decides, independently of the input order
+            var streams = new List<MediaStream> {
+                Stream("x", "Alpha", 1080, "http://cdn/zzz.m3u8"),
+                Stream("x", "Alpha", 1080, "http://cdn/aaa.m3u8"),
+                Stream("x", "Alpha", 1080, "http://cdn/mmm.m3u8"),
+            };
+
+            var result = StreamAggregator.Finalize(null, streams);
+
+            Assert.Equal(
+                ["http://cdn/aaa.m3u8", "http://cdn/mmm.m3u8", "http://cdn/zzz.m3u8"],
+                result.Select(x => x.Url!).ToArray());
+        }
+
+        [Fact]
         public void Finalize_SortsByCdnThenQualityDescending() {
             var streams = new List<MediaStream> {
                 Stream("veoveo", "V", 0),

@@ -38,7 +38,10 @@ namespace Void.EXStremio.Web.Services {
                                 var stream = streams.FirstOrDefault(x => x.CdnName == newStream.CdnName && x.Name == newStream.Name && x.Title == newStream.Title);
                                 if (stream != null) { continue; }
 
-                                streams.Add(newStream);
+                                // clone: providers cache the arrays they return, and Finalize mutates
+                                // Url/BehaviorHints in place - the cached originals must keep their
+                                // relative urls so every host absolutizes against its own request
+                                streams.Add(newStream.Clone());
                             }
                         }
 
@@ -61,10 +64,11 @@ namespace Void.EXStremio.Web.Services {
                 streams.RemoveAll(stream => stream.Quality != 0 && stream.Quality < 640);
             }
 
-            // keep one provider per cdn
+            // keep one provider per cdn - deterministic: the alphabetically first provider name
+            // wins, independent of the Parallel.ForEachAsync completion order that built the list
             var streamGroups = streams.GroupBy(x => x.CdnName).Where(x => !string.IsNullOrWhiteSpace(x.Key));
             foreach (var streamGroup in streamGroups) {
-                var providerNames = streamGroup.Select(x => x.ProviderName).Distinct();
+                var providerNames = streamGroup.Select(x => x.ProviderName).Distinct().OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
                 foreach (var providerName in providerNames.Skip(1)) {
                     streams.RemoveAll(stream => stream.CdnName == streamGroup.Key && stream.ProviderName == providerName);
                 }
@@ -92,9 +96,17 @@ namespace Void.EXStremio.Web.Services {
                     return names[0] == x.CdnName ? -1 : 1;
                 }
 
-                if (x.Quality == y.Quality) { return 0; }
+                if (x.Quality != y.Quality) {
+                    return x.Quality > y.Quality ? -1 : 1;
+                }
 
-                return x.Quality > y.Quality ? -1 : 1;
+                // total order: List.Sort is unstable, so equal-ranked streams need deterministic
+                // tie-breakers or their order flips between requests
+                var byName = StringComparer.OrdinalIgnoreCase.Compare(x.Name, y.Name);
+                if (byName != 0) { return byName; }
+                var byTitle = StringComparer.OrdinalIgnoreCase.Compare(x.Title, y.Title);
+                if (byTitle != 0) { return byTitle; }
+                return StringComparer.OrdinalIgnoreCase.Compare(x.Url, y.Url);
             });
 
             return streams;

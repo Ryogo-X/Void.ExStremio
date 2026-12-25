@@ -71,13 +71,13 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                                     .Replace("[token]", config.ApiKey)
                                     .Replace("[id]", imdbId);
 
-                var response = await client.GetAsync(uriString, cancellationToken);
+                using var response = await client.GetAsync(uriString, cancellationToken);
                 if (!response.IsSuccessStatusCode) {
                     logger.LogWarning("AllohaTv: search failed for {ImdbId}: {StatusCode}", imdbId, response.StatusCode);
                     return null;
                 }
 
-                var json = await response.Content.ReadAsStringAsync();
+                var json = await response.Content.ReadAsStringAsync(cancellationToken);
                 var searchResponse = await JsonSerializerExt.DeserializeAsync<AllohaTvSearchResponse>(json);
 
                 var kpId = searchResponse?.Data?.KpId?.ToString();
@@ -260,7 +260,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
                     var contentType = path.EndsWith(".ts") ? "video/mp2t" : "video/mp4";
 
-                    return new StreamMediaSource(contentType, await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentLength ?? 0) {
+                    return new StreamMediaSource(contentType, await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentLength) {
                         AcceptRanges = response.Headers.AcceptRanges.Any() ? string.Join(", ", response.Headers.AcceptRanges) : null,
                         ContentRange = response.Content.Headers.ContentRange?.ToString()
                     };
@@ -279,9 +279,11 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 var message = new HttpRequestMessage(HttpMethod.Get, uri);
                 message.Headers.Add("Accepts-Controls", Guid.NewGuid().ToString("N"));
 
-                var response = await client.SendAsync(message, cancellationToken);
+                // buffered read - the response can be disposed here (the segment path hands its
+                // stream to the caller, which disposes it with the response body)
+                using var response = await client.SendAsync(message, cancellationToken);
                 response.EnsureSuccessStatusCode();
-                var content = await response.Content.ReadAsStringAsync();
+                var content = await response.Content.ReadAsStringAsync(cancellationToken);
 
                 var isMaster = content.Contains("#EXT-X-STREAM-INF");
                 var builder = new StringBuilder();
@@ -354,7 +356,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 var pageRequest = new HttpRequestMessage(HttpMethod.Get, playerUrl);
                 pageRequest.Version = HttpVersion.Version20;
                 pageRequest.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
-                var pageResponse = await client.SendAsync(pageRequest, cancellationToken);
+                using var pageResponse = await client.SendAsync(pageRequest, cancellationToken);
                 if (!pageResponse.IsSuccessStatusCode) {
                     logger.LogWarning("[ALLOHA] programmatic page failed: {StatusCode}", (int)pageResponse.StatusCode);
                     return null;
@@ -414,7 +416,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
                 logger.LogDebug("[ALLOHA] prog POST fileId={FileId} inner={Inner} now={Now} lid={Lid}", fileId, inner, now, lid);
 
-                var bnsiResponse = await client.SendAsync(bnsiRequest, cancellationToken);
+                using var bnsiResponse = await client.SendAsync(bnsiRequest, cancellationToken);
                 if (!bnsiResponse.IsSuccessStatusCode) {
                     var errBody = await bnsiResponse.Content.ReadAsStringAsync();
                     logger.LogWarning("[ALLOHA] programmatic bnsi failed: {StatusCode} ver={Version} body={Body}", (int)bnsiResponse.StatusCode, bnsiResponse.Version, errBody.Substring(0, Math.Min(150, errBody.Length)));

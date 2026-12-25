@@ -17,9 +17,14 @@ namespace Void.EXStremio.Web.Tests.Unit {
         class StubHandler : HttpMessageHandler {
             readonly string content;
             readonly string? contentType;
-            public StubHandler(string content, string? contentType) { this.content = content; this.contentType = contentType; }
+            readonly HttpStatusCode statusCode;
+            public StubHandler(string content, string? contentType, HttpStatusCode statusCode = HttpStatusCode.OK) {
+                this.content = content;
+                this.contentType = contentType;
+                this.statusCode = statusCode;
+            }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
-                var response = new HttpResponseMessage(HttpStatusCode.OK) {
+                var response = new HttpResponseMessage(statusCode) {
                     Content = new StringContent(content, Encoding.UTF8, contentType ?? "text/plain")
                 };
                 // a null contentType simulates a response with no Content-Type header at all
@@ -28,9 +33,9 @@ namespace Void.EXStremio.Web.Tests.Unit {
             }
         }
 
-        static PlaylistRewriter CreateRewriter(string playlist, string? contentType = "application/vnd.apple.mpegurl") {
+        static PlaylistRewriter CreateRewriter(string playlist, string? contentType = "application/vnd.apple.mpegurl", HttpStatusCode statusCode = HttpStatusCode.OK) {
             var services = new ServiceCollection();
-            return new PlaylistRewriter(new StubFactory(new StubHandler(playlist, contentType)), services.BuildServiceProvider());
+            return new PlaylistRewriter(new StubFactory(new StubHandler(playlist, contentType, statusCode)), services.BuildServiceProvider());
         }
 
         static HttpRequest CreateRequest() {
@@ -62,8 +67,10 @@ namespace Void.EXStremio.Web.Tests.Unit {
                            "http://cdn.example.com/1080p/index.m3u8\n";
             var rewriter = CreateRewriter(playlist);
 
-            var (content, contentType) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/play/master.m3u8");
+            var (content, contentType, statusCode) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/play/master.m3u8");
             var result = Encoding.UTF8.GetString(content);
+
+            Assert.Equal(200, statusCode);
 
             // relative uri resolved against the playlist uri, then proxied
             Assert.Contains(ProxyFor("http://cdn.example.com/play/720p/index.m3u8"), result);
@@ -76,7 +83,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
         public async Task FetchRewritten_PreservesVndAppleMpegurlContentType() {
             var rewriter = CreateRewriter("#EXTM3U\nhttp://cdn.example.com/a.m3u8\n", "application/vnd.apple.mpegurl");
 
-            var (_, contentType) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
+            var (_, contentType, _) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
 
             Assert.Equal("application/vnd.apple.mpegurl", contentType);
         }
@@ -85,7 +92,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
         public async Task FetchRewritten_FallsBackToMpegurl_WhenContentTypeMissing() {
             var rewriter = CreateRewriter("#EXTM3U\nhttp://cdn.example.com/a.m3u8\n", null);
 
-            var (_, contentType) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
+            var (_, contentType, _) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
 
             Assert.Equal("application/vnd.apple.mpegurl", contentType);
         }
@@ -96,9 +103,23 @@ namespace Void.EXStremio.Web.Tests.Unit {
             // alias "application/x-mpegurl" doesn't contain - so it falls back to the vnd form
             var rewriter = CreateRewriter("#EXTM3U\nhttp://cdn.example.com/a.m3u8\n", "application/x-mpegurl");
 
-            var (_, contentType) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
+            var (_, contentType, _) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/master.m3u8");
 
             Assert.Equal("application/vnd.apple.mpegurl", contentType);
+        }
+
+        [Fact]
+        public async Task FetchRewritten_UpstreamError_PassesBodyAndStatusThroughUnrewritten() {
+            // a 404 error page must not be regex-rewritten into a fake playlist
+            var errorBody = "<html><body>404 not found: http://cdn.example.com/gone.m3u8</body></html>";
+            var rewriter = CreateRewriter(errorBody, "text/html", HttpStatusCode.NotFound);
+
+            var (content, contentType, statusCode) = await rewriter.FetchRewrittenAsync(CreateRequest(), "http://cdn.example.com/play/master.m3u8");
+
+            Assert.Equal(404, statusCode);
+            // error pages keep their own content type instead of the mpegurl coercion
+            Assert.Equal("text/html", contentType);
+            Assert.Equal(errorBody, Encoding.UTF8.GetString(content));
         }
     }
 }

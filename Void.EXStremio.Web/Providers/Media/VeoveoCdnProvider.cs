@@ -61,22 +61,21 @@ namespace Void.EXStremio.Web.Providers.Media {
             }
 
             string? contentId;
-            HttpResponseMessage? response = null;
             if (!cache.TryGetValue(cacheKey, out contentId)) {
-                response = await client.GetAsync(baseUri.Replace("[ID]", apiId), cancellationToken);
-                if (!response.IsSuccessStatusCode) {
+                using var iframeResponse = await client.GetAsync(baseUri.Replace("[ID]", apiId), cancellationToken);
+                if (!iframeResponse.IsSuccessStatusCode) {
                     // negative cache - avoid hammering the iframe endpoint on repeated failures
                     cache.Set(cacheKey, string.Empty, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
-                    logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
+                    logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {iframeResponse.StatusCode}");
 
                     return new MediaStream[0];
                 }
 
-                var html = await response.Content.ReadAsStringAsync();
+                var html = await iframeResponse.Content.ReadAsStringAsync(cancellationToken);
                 var newContentId = Regex.Match(html, "window.MOVIE_ID=(?<id>[0-9]*?);").Groups["id"].Value;
                 if (string.IsNullOrWhiteSpace(newContentId)) {
                     cache.Set(cacheKey, string.Empty, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
-                    logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
+                    logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {iframeResponse.StatusCode}");
 
                     return new MediaStream[0];
                 }
@@ -89,14 +88,14 @@ namespace Void.EXStremio.Web.Providers.Media {
                 return new MediaStream[0];
             }
 
-            response = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId), cancellationToken);
-            if (!response.IsSuccessStatusCode) {
-                logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId}. Status code: {response.StatusCode}");
+            using var episodesResponse = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId), cancellationToken);
+            if (!episodesResponse.IsSuccessStatusCode) {
+                logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId}. Status code: {episodesResponse.StatusCode}");
 
                 return new MediaStream[0];
             }
 
-            var episodeJson = await response.Content.ReadAsStringAsync();
+            var episodeJson = await episodesResponse.Content.ReadAsStringAsync(cancellationToken);
             var episodeItems = await JsonSerializerExt.DeserializeAsync<EpisodeItem[]>(episodeJson);
             if (episodeItems == null) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to deserialize episodes for content-id {contentId}.");
@@ -112,34 +111,77 @@ namespace Void.EXStremio.Web.Providers.Media {
             }
 
             if (item == null) {
-                logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId} - cannot get episode. Status code: {response.StatusCode}");
+                logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId} - cannot get episode. Status code: {episodesResponse.StatusCode}");
 
                 return new MediaStream[0];
             }
 
-            // movies have a null master path - the file lives in the first episode variant
-            var url = item.m3u8MasterFilePath;
-            if (string.IsNullOrWhiteSpace(url) || (url.EndsWith(".mp4") && item.EpisodeVariants?.FirstOrDefault()?.Filepath?.EndsWith(".m3u8") == true)) {
-                url = item.EpisodeVariants?.FirstOrDefault()?.Filepath;
+            // movies have a null master path - the files live in the episode variants. a master
+            // playlist aggregates every quality, so it is served as a single unknown-quality stream
+            var masterUrl = item.m3u8MasterFilePath;
+            var variants = item.EpisodeVariants ?? [];
+            var useVariants = string.IsNullOrWhiteSpace(masterUrl)
+                || (masterUrl.EndsWith(".mp4") && variants.FirstOrDefault()?.Filepath?.EndsWith(".m3u8") == true);
+
+            var episodeTitle = item.Title;
+            if (string.IsNullOrWhiteSpace(episodeTitle) && meta != null) {
+                episodeTitle = meta.Name;
             }
-            if (string.IsNullOrWhiteSpace(url)) {
+
+            var streams = new List<MediaStream>();
+            if (useVariants) {
+                foreach (var variant in variants) {
+                    var filepath = variant.Filepath;
+                    if (string.IsNullOrWhiteSpace(filepath)) { continue; }
+                    streams.Add(BuildStream(filepath, episodeTitle, variant, ResolveQuality(variant)));
+                }
+            } else {
+                // !useVariants implies a non-blank master url
+                streams.Add(BuildStream(masterUrl!, episodeTitle, null, 0));
+            }
+
+            if (streams.Count == 0) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to get stream url for content-id {contentId}.");
 
-                return new MediaStream[0];
+                return [];
             }
 
-            var stream = new MediaStream();
-            stream.ProviderName = ServiceName;
-            stream.CdnName = ServiceName.ToLowerInvariant();
-            stream.Name = $"[{ServiceName}]";
-            stream.Title = item.Title;
-            if (string.IsNullOrWhiteSpace(stream.Title) && meta != null) {
-                stream.Title = meta.Name;
+            return streams.ToArray();
+        }
+
+        MediaStream BuildStream(string url, string? episodeTitle, EpisodeVariant? variant, int quality) {
+            var stream = new MediaStream() {
+                ProviderName = ServiceName,
+                CdnName = ServiceName.ToLowerInvariant(),
+                Name = quality > 0 ? $"[{ServiceName}]\n[{quality}p]" : $"[{ServiceName}]",
+                Title = episodeTitle,
+                Quality = quality,
+                Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url))
+            };
+
+            // the variant label (voice-over/quality tag) keeps same-episode streams distinguishable
+            if (!string.IsNullOrWhiteSpace(variant?.Title) && !string.IsNullOrWhiteSpace(stream.Title)) {
+                stream.Title = $"{stream.Title} [{variant.Title}]";
             }
 
-            stream.Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url));
+            return stream;
+        }
 
-            return new MediaStream[] { stream };
+        // streamQuality carries rip-source tags (WEB_DL, BDRIP, ...), not pixels; map them to the
+        // typical height so the aggregator's hd filter (>640) works. a pixel number in the variant
+        // title ("1080p") wins when present.
+        static int ResolveQuality(EpisodeVariant variant) {
+            var titleMatch = Regex.Match(variant.Title ?? "", "(?<height>[0-9]{3,4})");
+            if (titleMatch.Success && int.TryParse(titleMatch.Groups["height"].Value, out var titleHeight) && titleHeight is >= 240 and <= 4320) {
+                return titleHeight;
+            }
+
+            return (variant.StreamQuality ?? "").ToUpperInvariant() switch {
+                "WEB_DL" or "WEBDL" or "BDRIP" or "BLURAY" or "BLU_RAY" => 1080,
+                "HDTV" or "HDRIP" or "WEBRIP" or "WEB_RIP" or "WEB" => 720,
+                "SATRIP" or "DVDRIP" or "DVD" or "TV" => 576,
+                _ => 0
+            };
         }
 
         public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default) {
@@ -195,6 +237,8 @@ namespace Void.EXStremio.Web.Providers.Media {
             public string? Filepath { get; set; }
             public string? PreviewImageFilepath { get; set; }
             public string? Title { get; set; }
+            // rip-source tag ("WEB_DL", "BDRIP", ...), not pixels - see ResolveQuality
+            public string? StreamQuality { get; set; }
         }
     }
 }

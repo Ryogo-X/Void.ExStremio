@@ -38,14 +38,7 @@ namespace Void.EXStremio.Web {
             });
             mvcBuilder.PartManager.ApplicationParts.Add(new AssemblyPart(Assembly.GetExecutingAssembly()));
 
-            builder.Services.AddCors(options => {
-                options.AddDefaultPolicy(
-                    builder => {
-                        builder.AllowAnyOrigin()
-                               .AllowAnyMethod()
-                               .AllowAnyHeader();
-                    });
-            });
+            AddAddonCors(builder.Services);
 
             // the port is configurable via appsettings ("ServerPort") or the ServerPort env var
             var port = ResolvePort(builder.Configuration);
@@ -91,14 +84,13 @@ namespace Void.EXStremio.Web {
 
             //app.UseAuthorization();
 
+            // apply the default CORS policy (registered by AddAddonCors) before the endpoints so
+            // preflight OPTIONS requests are handled before routing runs
+            app.UseCors();
+
             app.MapControllers();
 
             app.MapGet("/routes", (IEnumerable<EndpointDataSource> endpointSources) => string.Join("\n", endpointSources.SelectMany(source => source.Endpoints)));
-
-            app.UseCors(config => {
-                config.AllowAnyOrigin();
-                config.AllowAnyMethod();
-            });
 
             await app.RunAsync(cancellationToken);
         }
@@ -110,9 +102,6 @@ namespace Void.EXStremio.Web {
         }
 
         static List<string> RegisterProviders(IServiceCollection serviceCollection) {
-            const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
-            const string acceptLang = "ru-RU,ru;q=0.5";
-
             // bounded cache: entries carry CacheTtl.EntrySize, so the limit evicts the oldest
             // entries instead of letting playlists/streams/meta pile up indefinitely
             serviceCollection.AddSingleton<IMemoryCache, MemoryCache>(x => new MemoryCache(new MemoryCacheOptions {
@@ -124,8 +113,51 @@ namespace Void.EXStremio.Web {
             // env var is missing are skipped (and reported) by the registrar
             var initWarnings = ProviderRegistrar.Register(serviceCollection, Assembly.GetExecutingAssembly());
 
-            // shared kinopoisk client (kinopoisk meta + catalog providers)
+            ConfigureHttpClients(serviceCollection);
+
+            return initWarnings;
+        }
+
+        // single CORS policy source: the addon is consumed by stremio (browser/extension) from any
+        // origin, so allow any origin/method/header. Registered as the default policy and applied
+        // with app.UseCors() - there is no second inline UseCors lambda to drift from it.
+        internal static IServiceCollection AddAddonCors(IServiceCollection services) {
+            services.AddCors(options => {
+                options.AddDefaultPolicy(builder => {
+                    builder.AllowAnyOrigin()
+                           .AllowAnyMethod()
+                           .AllowAnyHeader();
+                });
+            });
+            return services;
+        }
+
+        // http client setup shared by every provider. ConfigureHttpClientDefaults registers the
+        // baseline (browser User-Agent, Accept-Language, 15s timeout, tls-tolerant handler) and is
+        // registered first so it runs before each named client's own configuration; named clients
+        // then override only what they need. A named client that wants a different User-Agent must
+        // Remove the baseline value first, otherwise the header is sent twice.
+        internal static void ConfigureHttpClients(IServiceCollection serviceCollection) {
+            const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
+            const string acceptLang = "ru-RU,ru;q=0.5";
+
+            // baseline applied to every client created by the factory
+            serviceCollection.ConfigureHttpClientDefaults(clientBuilder => {
+                clientBuilder.ConfigureHttpClient(httpClient => {
+                    httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, userAgent);
+                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
+                    httpClient.Timeout = TimeSpan.FromSeconds(15);
+                });
+                clientBuilder.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler {
+                    AllowAutoRedirect = true,
+                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+                });
+            });
+
+            // shared kinopoisk client (kinopoisk meta + catalog providers) - replaces the baseline
+            // User-Agent so only Kinopoisk/1.0.0 is sent, not the browser default alongside it
             serviceCollection.AddHttpClient(KinopoiskCatalogProvider.HTTP_CLIENT_KEY, httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, "Kinopoisk/1.0.0");
                 httpClient.DefaultRequestHeaders.Add("Service-Id", "76");
             }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
@@ -137,28 +169,14 @@ namespace Void.EXStremio.Web {
                 httpClient.Timeout = TimeSpan.FromSeconds(45);
             });
 
+            // proxy reuses the baseline User-Agent and Accept-Language (they already match); only
+            // the timeout differs, so it doesn't re-add headers the baseline already set
             serviceCollection.AddHttpClient("proxy", httpClient => {
-                httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
                 httpClient.Timeout = TimeSpan.FromSeconds(60);
             }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
                 AllowAutoRedirect = true,
                 ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
             });
-
-            serviceCollection.ConfigureHttpClientDefaults(clientBuilder => {
-                clientBuilder.ConfigureHttpClient(httpClient => {
-                    httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-                    httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(acceptLang);
-                    httpClient.Timeout = TimeSpan.FromSeconds(15);
-                });
-                clientBuilder.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler {
-                    AllowAutoRedirect = true,
-                    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-                });
-            });
-
-            return initWarnings;
         }
     }
 }
