@@ -11,6 +11,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
     // rejoins them and compares against the single expected string.
     public class WebServerHttpClientTests {
         const string FirefoxUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
+        const string ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
         static IHttpClientFactory CreateFactory() {
             var services = new ServiceCollection();
@@ -32,12 +33,13 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
-        public void ProxyClient_SingleUserAgentAndAcceptLanguage_KeepsLongerTimeout() {
+        public void ProxyClient_SingleChromeUserAgentAndAcceptLanguage_KeepsLongerTimeout() {
             var client = CreateFactory().CreateClient("proxy");
 
-            // exactly one Firefox UA (baseline only, named config no longer re-adds it) and one
-            // Accept-Language (ru-RU + ru;q=0.5, not duplicated); the 60s timeout must survive
-            Assert.Equal(FirefoxUA, UserAgentOf(client));
+            // interkh (lordfilm's cdn) answers 410 to the firefox baseline, so the proxy client
+            // replaces it with a chrome ua - exactly one, and one Accept-Language (not duplicated);
+            // the 60s timeout must survive
+            Assert.Equal(ChromeUA, UserAgentOf(client));
             Assert.Equal(2, client.DefaultRequestHeaders.GetValues(HeaderNames.AcceptLanguage).Count());
             Assert.Equal(TimeSpan.FromSeconds(60), client.Timeout);
         }

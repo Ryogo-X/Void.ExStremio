@@ -12,6 +12,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
+using Void.EXStremio.Web.Providers.Media.LordFilm;
 using Void.EXStremio.Web.Services;
 
 namespace Void.EXStremio.Web {
@@ -169,9 +170,26 @@ namespace Void.EXStremio.Web {
                 httpClient.Timeout = TimeSpan.FromSeconds(45);
             });
 
-            // proxy reuses the baseline User-Agent and Accept-Language (they already match); only
-            // the timeout differs, so it doesn't re-add headers the baseline already set
+            // lordfilm serves pages behind a get_jhash js challenge with mirror redirects -
+            // the provider's session follows redirects and cookies hop by hop, so the handler
+            // must not do it automatically. the challenge only accepts chrome uas, so the
+            // baseline firefox one is replaced (removed first, else it is sent twice)
+            const string chromeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            serviceCollection.AddHttpClient(nameof(LordFilmCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
+            }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                AutomaticDecompression = DecompressionMethods.All,
+                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+            });
+
+            // proxy fetches cdn content (playlists/segments) - interkh rejects the firefox
+            // baseline with 410 and only serves chrome uas, so it gets one of its own
             serviceCollection.AddHttpClient("proxy", httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
                 httpClient.Timeout = TimeSpan.FromSeconds(60);
             }).ConfigurePrimaryHttpMessageHandler(config => new HttpClientHandler {
                 AllowAutoRedirect = true,

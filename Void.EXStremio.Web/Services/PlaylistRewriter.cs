@@ -7,7 +7,9 @@ namespace Void.EXStremio.Web.Services {
     // Detects hls/dash playlists and rewrites their variant/segment uris
     // so every fetch goes back through /stream/proxy.
     public class PlaylistRewriter {
-        const string PlaylistUriRegex = "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)|http://[^\n\"]*|https://[^\n\"]*))";
+        // the query string belongs to the uri - cdns sign variants/segments with it, so it has to
+        // travel inside the base64 (leftover text after the proxy url would be dropped by the route)
+        const string PlaylistUriRegex = "(?<uri>([^\"\n]*(.m3u8|.ts|.m4s)(\\?[^\\s\"\n]*)?|http://[^\n\"]*|https://[^\n\"]*))";
 
         readonly IHttpClientFactory httpClientFactory;
         readonly IServiceProvider serviceProvider;
