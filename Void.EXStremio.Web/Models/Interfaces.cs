@@ -29,8 +29,8 @@ namespace Void.EXStremio.Web.Models {
 
         bool CanGetStreams(string id);
         bool CanGetMedia(MediaLink link);
-        Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null, CancellationToken cancellationToken = default);
-        Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null, CancellationToken cancellationToken = default);
+        Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default);
+        Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default);
     }
 
     interface IProxifiedMediaProvider : IMediaProvider {

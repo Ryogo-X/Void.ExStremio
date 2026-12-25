@@ -17,8 +17,8 @@ dotnet_style_qualification_for_event = false:warning
 # type keywords instead of type names (Int32 -> int)
 dotnet_style_predefined_type_for_locals_parameters_members = true:error
 dotnet_style_predefined_type_for_member_access = true:error
-# object initializers
-dotnet_style_object_initializer = false:warning
+# object initializers - the codebase constructs models with them everywhere
+dotnet_style_object_initializer = true:warning
 # collections initializers
 dotnet_style_collection_initializer = true:warning
 # explicit tuple names

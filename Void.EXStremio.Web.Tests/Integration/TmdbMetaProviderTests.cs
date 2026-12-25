@@ -16,22 +16,20 @@ namespace Void.EXStremio.Web.Tests.Integration {
         readonly TmdbMetaProvider provider;
 
         public TmdbMetaProviderTests() {
+            // the key-less case is handled by RequiresEnvFact skipping the tests; the empty
+            // key just keeps the provider constructible
             var apiKey = Environment.GetEnvironmentVariable(TmdbConfig.CONFIG_API_KEY);
-            if (string.IsNullOrWhiteSpace(apiKey)) {
-                throw new InvalidOperationException($"Environment variable {TmdbConfig.CONFIG_API_KEY} is not set - required to run TMDB integration tests.");
-            }
-
-            provider = new TmdbMetaProvider(httpClientFactory, new TmdbConfig(apiKey));
+            provider = new TmdbMetaProvider(httpClientFactory, new TmdbConfig(apiKey ?? string.Empty));
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public void CanGetAdditionalMetadata_TmdbAndImdbIds() {
             Assert.True(provider.CanGetAdditionalMetadata("tmdb27205"));
             Assert.True(provider.CanGetAdditionalMetadata("tt1375666"));
             Assert.False(provider.CanGetAdditionalMetadata("kp447301"));
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_MovieByImdbId_ReturnsMeta() {
             var meta = await provider.GetAdditionalMetadataAsync("movie", "tt1375666"); // Inception
 
@@ -45,7 +43,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.NotEmpty(meta.LocalizedTitles);
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_MovieByTmdbId_ReturnsMeta() {
             var meta = await provider.GetAdditionalMetadataAsync("movie", "tmdb27205"); // Inception
 
@@ -55,7 +53,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.Equal("tt1375666", meta.ImdbId);
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_SeriesByImdbId_ReturnsMeta() {
             var meta = await provider.GetAdditionalMetadataAsync("series", "tt0944947"); // Game of Thrones
 
@@ -68,19 +66,19 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.Equal("tt0944947", meta.ImdbId);
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_UnknownImdbId_ReturnsNull() {
             // TMDB /find answers with empty result lists for ids it has never seen
             var meta = await provider.GetAdditionalMetadataAsync("movie", "tt000000000");
             Assert.Null(meta);
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_UnsupportedType_Throws() {
             await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetAdditionalMetadataAsync("channel", "tmdb27205"));
         }
 
-        [Fact]
+        [RequiresEnvFact(TmdbConfig.CONFIG_API_KEY)]
         public async Task GetAdditionalMetadataAsync_NonMatchingId_Throws() {
             await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetAdditionalMetadataAsync("movie", "kp447301"));
         }

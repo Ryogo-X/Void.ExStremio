@@ -1,11 +1,26 @@
 ﻿using System;
-using System.Reflection;
 using System.Windows;
 
 namespace Void.EXStremio.WPF {
     public class WindowBase : Window {
+        // how the window was opened - the base needs it to know whether setting
+        // DialogResult is allowed (only windows shown via ShowDialog accept it).
+        // tracked here instead of reflecting into wpf's private _showingAsDialog
+        bool isDialog;
+
         public WindowBase() : base() {
             DataContextChanged += OnDataContextChanged;
+        }
+
+        // the sanctioned ways to show a WindowBase; they record the mode IsModal depends on
+        public bool? ShowAsDialog() {
+            isDialog = true;
+            return ShowDialog();
+        }
+
+        public void ShowAsModeless() {
+            isDialog = false;
+            Show();
         }
 
         void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e) {
@@ -19,14 +34,10 @@ namespace Void.EXStremio.WPF {
         }
 
         void OnCloseRequested(bool? value) {
-            if (IsModal()) {
+            if (isDialog) {
                 DialogResult = value;
             }
             Close();
-        }
-
-        bool IsModal() {
-            return (bool)typeof(Window).GetField("_showingAsDialog", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(this);
         }
     }
 

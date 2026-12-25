@@ -4,15 +4,16 @@ using System.Windows.Threading;
 
 namespace Void.EXStremio.Models {
     internal class AppRoot {
-        public event Action Exit;
-        public event Action<IConfig> ConfigReloaded;
+        public event Action? Exit;
+        public event Action<IConfig>? ConfigReloaded;
         public Window MainView {
             get { return Application.Current.MainWindow; }
         }
         public Dispatcher Dispatcher {
             get { return Application.Current.Dispatcher; }
         }
-        public IConfig Config { get; private set; }
+        // set by ReloadConfig, which the constructor always runs
+        public IConfig Config { get; private set; } = null!;
 
         public AppRoot() {
             Application.Current.Exit += OnApplicationExit;

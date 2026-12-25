@@ -27,13 +27,13 @@ namespace Void.EXStremio.Web.Providers.Catalog {
                 var response = await client.PostAsync(uri, content, cancellationToken);
                 var searchSuggestResponse = await response.Content.ReadFromJsonAsync<GraphqlResponse<SearchSuggestKpResponse>>();
 
-                //TODO: extract into converter class
+                var items = searchSuggestResponse?.Data?.Suggest?.Global?.Items ?? [];
                 return new CatalogResponse<KinopoiskMeta>() {
                     Query = searchQuery,
                     Rank = 1,
                     CacheMaxAge = 21600,
-                    Metas = searchSuggestResponse.Data.Suggest.Global.Items.Select(x => {
-                        var converter = new KpItemToMetaConverter(x.Global);
+                    Metas = items.Select(x => {
+                        var converter = new KpItemToMetaConverter(x.Global!);
                         return converter.ToMeta();
                     }).ToArray()
                 };
@@ -57,7 +57,7 @@ namespace Void.EXStremio.Web.Providers.Catalog {
             meta.EndYear = GetEndYear();
             meta.KpId = kpItem.Id.ToString();
             meta.KpRating = kpItem.Rating?.Kinopoisk?.Value?.ToString();
-            meta.Poster = kpItem.Gallery.Posters.Vertical != null ? new Uri("https:" + kpItem.Gallery.Posters.Vertical.Url) : null;
+            meta.Poster = kpItem.Gallery?.Posters?.Vertical != null ? new Uri("https:" + kpItem.Gallery.Posters.Vertical.Url!) : null;
             meta.Type = GetItemType();
             var localizedName = GetLocalizedTitle();
             if (!string.IsNullOrEmpty(localizedName)) {
@@ -67,20 +67,20 @@ namespace Void.EXStremio.Web.Providers.Catalog {
             return meta;
         }
 
-        string GetTitle() {
-            if (!string.IsNullOrEmpty(kpItem.Title.Localized)) {
-                return kpItem.Title.Original;
+        string? GetTitle() {
+            if (!string.IsNullOrEmpty(kpItem.Title?.Localized)) {
+                return kpItem.Title!.Original;
             }
 
             return null;
         }
 
-        string GetLocalizedTitle() {
-            if (!string.IsNullOrEmpty(kpItem.Title.Localized)) {
-                return kpItem.Title.Localized;
+        string? GetLocalizedTitle() {
+            if (!string.IsNullOrEmpty(kpItem.Title?.Localized)) {
+                return kpItem.Title!.Localized;
             }
 
-            return kpItem.Title.Original;
+            return kpItem.Title?.Original;
         }
 
         int? GetYear() {
@@ -93,10 +93,10 @@ namespace Void.EXStremio.Web.Providers.Catalog {
             return null;
         }
 
-        string GetYears() {
+        string? GetYears() {
             if (kpItem.Years?.Any() != true) { return null; }
 
-            return $"{kpItem.Years[0].Start}-{kpItem.Years[0].End}";
+            return $"{kpItem.Years![0].Start}-{kpItem.Years[0].End}";
         }
 
         int? GetStartYear() {

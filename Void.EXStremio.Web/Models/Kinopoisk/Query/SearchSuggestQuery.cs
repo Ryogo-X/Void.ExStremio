@@ -10,8 +10,8 @@ namespace Void.EXStremio.Web.Models.Kinopoisk.Query {
         public bool OnlySearchable { get; set; }
         public long Limit { get; set; } = 10;
         public long RegionId { get; set; } = 213;
-        public object Latitude { get; set; }
-        public object Longitude { get; set; }
+        public object? Latitude { get; set; }
+        public object? Longitude { get; set; }
         public bool IncludeMovieTops { get; set; }
         public bool IncludeMovieRating { get; set; } = true;
         public bool IncludeSeriesSeasonsCount { get; set; } = true;
@@ -40,17 +40,18 @@ namespace Void.EXStremio.Web.Models.Kinopoisk.Query {
             var queryString = string.Empty;
             var assembly = Assembly.GetExecutingAssembly();
             var resourceName = assembly.GetManifestResourceNames().First(x => x.Contains(nameof(SearchSuggestQuery)));
-            using (var stream = assembly.GetManifestResourceStream(resourceName)) {
+            using (var stream = assembly.GetManifestResourceStream(resourceName)!) {
                 using(var reader = new StreamReader(stream)) {
                     queryString = reader.ReadToEnd()
                         .Replace("\r\n", "");
                 }
             }
 
-            var query = new GraphqlQuery<SearchSuggestQuery>();
-            query.OperationName = OPERATION_NAME;
-            query.Variables = this;
-            query.Query = queryString;
+            var query = new GraphqlQuery<SearchSuggestQuery> {
+                OperationName = OPERATION_NAME,
+                Variables = this,
+                Query = queryString
+            };
 
             return query;
         }

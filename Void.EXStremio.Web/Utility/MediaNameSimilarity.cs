@@ -2,7 +2,7 @@
 
 namespace Void.EXStremio.Web.Utility {
     static class MediaNameSimilarity {
-        public static float Calculate(string source, string target) {
+        public static float Calculate(string? source, string? target) {
             if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target)) {  return 0.0f; }
 
             source = SanitizeName(source);

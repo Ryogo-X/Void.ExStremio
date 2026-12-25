@@ -51,7 +51,7 @@ namespace Void.EXStremio.Web.Providers {
                         break;
                     }
 
-                    services.AddSingleton(configType, _ => Activator.CreateInstance(configType, apiKey));
+                    services.AddSingleton(configType, _ => Activator.CreateInstance(configType, apiKey)!);
                 }
                 if (missingConfig) { continue; }
 

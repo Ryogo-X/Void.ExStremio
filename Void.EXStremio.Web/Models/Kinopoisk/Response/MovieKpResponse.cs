@@ -3,13 +3,13 @@
 namespace Void.EXStremio.Web.Models.Kinopoisk.Response {
     public class MovieKpResponse {
         [JsonPropertyName("__typename")]
-        public string Type { get; set; }
+        public string? Type { get; set; }
         public long Id { get; set; }
-        public TitleKpResponse Title { get; set; }
+        public TitleKpResponse? Title { get; set; }
         [JsonPropertyName("url")]
-        public Uri Uri { get; set; }
+        public Uri? Uri { get; set; }
         [JsonPropertyName("kpSynopsis")]
-        public string Description { get; set; }
+        public string? Description { get; set; }
         [JsonInclude]
         [JsonPropertyName("kpYear")]
         int? MovieYear { get; set; }

@@ -27,7 +27,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return new AllohaTvCdnProvider(httpClientFactory, cache, new AllohaTvConfig(key), NullLogger<AllohaTvCdnProvider>.Instance);
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetKinopoiskIdAsync_Inception_ReturnsKpId() {
             var provider = CreateProvider();
             var kpId = await provider.GetKinopoiskIdAsync("tt1375666"); // Inception
@@ -35,7 +35,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.Equal("kp447301", kpId);
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public void CanGetStreams_OnlyKpPrefixed() {
             var provider = CreateProvider();
 
@@ -43,7 +43,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.False(provider.CanGetStreams("tt1375666"));
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetStreams_Movie_ReturnsQualitiesWithBlobUrls() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp447301"); // Inception
@@ -60,7 +60,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             });
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetStreams_Series_ReturnsQualities() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp404900", season: 5, episode: 1); // Breaking Bad S5E1
@@ -73,7 +73,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             });
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetStreams_Series_UnknownEpisode_ReturnsEmpty() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp404900", season: 99, episode: 1);
@@ -81,7 +81,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.Empty(streams);
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetMedia_MovieMaster_ReturnsHlsPlaylist() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp447301");
@@ -91,7 +91,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             var stream = streams[0];
             var playUri = new Uri("http://localhost" + stream.Url);
             var quality = System.Web.HttpUtility.ParseQueryString(playUri.Query)["quality"];
-            var link = new MediaLink(new Uri(stream.GetOriginalUrl()), "AllohaTv", MediaFormatType.HLS, quality, MediaProxyType.Proxy);
+            var link = new MediaLink(new Uri(stream.GetOriginalUrl()!), "AllohaTv", MediaFormatType.HLS, quality!, MediaProxyType.Proxy);
 
             Assert.True(provider.CanGetMedia(link));
             var media = await provider.GetMedia(link);
@@ -102,7 +102,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.Contains("#EXT-X-STREAM-INF", text); // master with variant playlists
         }
 
-        [Fact]
+        [RequiresEnvFact("ALLOHA_API_KEY")]
         public async Task GetMedia_SeriesVariant_ReturnsHlsPlaylist() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("kp404900", season: 5, episode: 1);
@@ -111,7 +111,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             var stream = streams[0];
             var playUri = new Uri("http://localhost" + stream.Url);
             var quality = System.Web.HttpUtility.ParseQueryString(playUri.Query)["quality"];
-            var link = new MediaLink(new Uri(stream.GetOriginalUrl()), "AllohaTv", MediaFormatType.HLS, quality, MediaProxyType.Proxy);
+            var link = new MediaLink(new Uri(stream.GetOriginalUrl()!), "AllohaTv", MediaFormatType.HLS, quality!, MediaProxyType.Proxy);
 
             var media = await provider.GetMedia(link);
             var playlist = Assert.IsType<PlaylistMediaSource>(media);

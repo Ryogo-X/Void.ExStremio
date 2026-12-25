@@ -16,8 +16,8 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
         class StubHandler : HttpMessageHandler {
             readonly string content;
-            readonly string contentType;
-            public StubHandler(string content, string contentType) { this.content = content; this.contentType = contentType; }
+            readonly string? contentType;
+            public StubHandler(string content, string? contentType) { this.content = content; this.contentType = contentType; }
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
                 var response = new HttpResponseMessage(HttpStatusCode.OK) {
                     Content = new StringContent(content, Encoding.UTF8, contentType ?? "text/plain")
@@ -28,7 +28,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
             }
         }
 
-        static PlaylistRewriter CreateRewriter(string playlist, string contentType = "application/vnd.apple.mpegurl") {
+        static PlaylistRewriter CreateRewriter(string playlist, string? contentType = "application/vnd.apple.mpegurl") {
             var services = new ServiceCollection();
             return new PlaylistRewriter(new StubFactory(new StubHandler(playlist, contentType)), services.BuildServiceProvider());
         }

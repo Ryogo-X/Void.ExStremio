@@ -1,14 +1,7 @@
-﻿using System.Text.Json.Serialization;
-using Void.EXStremio.Web.Utility;
+﻿using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Models.Kinopoisk {
     public class KinopoiskMeta : ExtendedMeta {
-        [JsonPropertyName("kpRating")]
-        public string KpRating { get; set; }
-
-        [JsonPropertyName("kp_id")]
-        public string KpId { get; set; }
-
         public bool IsMatch(ExtendedMeta meta) {
             if (Type != meta.Type) { return false; }
             if (Year != meta.Year) { return false; }

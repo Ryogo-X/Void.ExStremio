@@ -26,15 +26,31 @@ namespace Void.EXStremio.Web.Services {
         public async Task<ExtendedMeta?> GetBaseMetaAsync(string type, string imdbId, CancellationToken cancellationToken = default) {
             var ckMeta = CACHE_KEY_BASE_META.Replace("[imdb]", imdbId);
             if (!cache.TryGetValue<ExtendedMeta>(ckMeta, out var cachedMeta)) {
-                var metaProvider = serviceProvider.GetService<IMetadataProvider>();
-                cachedMeta = await metaProvider.GetMetadataAsync(type, imdbId, cancellationToken);
+                // try each base meta provider in turn until one returns meta (fallback chain)
+                var metaProviders = serviceProvider.GetServices<IMetadataProvider>();
+                foreach (var metaProvider in metaProviders) {
+                    var providerName = metaProvider.GetType().Name;
+                    if (!circuitBreaker.IsAvailable(providerName)) {
+                        logger.LogDebug("{ProviderName} circuit open - skipping base meta lookup", providerName);
+                        continue;
+                    }
+
+                    try {
+                        cachedMeta = await metaProvider.GetMetadataAsync(type, imdbId, cancellationToken);
+                        circuitBreaker.RecordSuccess(providerName);
+                        if (cachedMeta != null) { break; }
+                    } catch (Exception ex) {
+                        circuitBreaker.RecordFailure(providerName);
+                        logger.LogError($"{providerName} error retrieving base meta for id: {imdbId}.\n{ex}");
+                    }
+                }
 
                 if (cachedMeta != null) {
-                    cache.Set(ckMeta, cachedMeta, TimeSpan.FromHours(12));
+                    cache.Set(ckMeta, cachedMeta, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Meta });
                 } else {
                     // negative cache - avoid hammering cinemeta on repeated failures
                     cachedMeta = new ExtendedMeta();
-                    cache.Set(ckMeta, cachedMeta, TimeSpan.FromMinutes(1));
+                    cache.Set(ckMeta, cachedMeta, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                     logger.LogError($"Cannot retrieve metadata for (id: {imdbId}, type: {type})");
                 }
             }
@@ -82,7 +98,7 @@ namespace Void.EXStremio.Web.Services {
                 return null;
             }
 
-            cache.Set(ckMetaExt, meta, TimeSpan.FromHours(12));
+            cache.Set(ckMetaExt, meta, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Meta });
             return meta;
         }
     }

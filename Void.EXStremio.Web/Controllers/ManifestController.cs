@@ -12,33 +12,10 @@ namespace Void.EXStremio.Web.Controllers {
 #else
             Name = "EXStremio (DEBUG)",
 #endif
-            //Description = "Kinopoisk/TVMaze meta provider.",
-            Resources = [
-                //"catalog",
-                //"meta",
-                "stream"
-            ],
-            //IdPrefixes = new string[] { "tt", "anidub", "kp", "tvmz" },
-            //IdPrefixes = new string[] { "kp", "tt" },
+            Resources = ["stream"],
             IdPrefixes = ["tt"],
             Types = ["movie", "series"],
-            //Types = new string[] { "any", "movie", "series" },
-            //Types = new string[] { "any" },
-            Catalogs = new Catalog[] {
-                //new Catalog {
-                //    Type = "any",
-                //    Id = "kinopoisk",
-                //    Name = "RU",
-                //    Extra = new[] {
-                //        //new ExtraParam() {
-                //        //    Name = "skip", IsRequired = false
-                //        //},
-                //        new ExtraParam() {
-                //            Name = "search", IsRequired = true
-                //        }
-                //    }
-                //}
-            }
+            Catalogs = []
         };
 
         [Route("manifest.json")]

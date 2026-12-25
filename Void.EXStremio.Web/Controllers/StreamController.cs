@@ -27,8 +27,6 @@ namespace Void.EXStremio.Web.Controllers {
             this.logger = logger;
         }
 
-        // TODO: enrich meta with data from Cinemeta / TMDB / IMBD
-        //       after each enrich try to match with KP
         // GET /stream/movie/tt0032138
         [HttpGet("/stream/{type}/{sourceId}")]
         public async Task<JsonResult> GetAsync(string type, string sourceId, CancellationToken cancellationToken) {
@@ -43,7 +41,7 @@ namespace Void.EXStremio.Web.Controllers {
             }
 
             var ids = new List<string> { id };
-            ExtendedMeta meta = null;
+            ExtendedMeta? meta = null;
             if (id.StartsWith("tt")) {
                 var kpId = await idResolver.GetKinopoiskIdAsync(id, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(kpId)) { ids.Add(kpId); }
@@ -60,9 +58,11 @@ namespace Void.EXStremio.Web.Controllers {
 
         [HttpGet("/stream/play/{encodedUrl}")]
         [HttpHead("/stream/play/{encodedUrl}")]
-        public async Task<FileResult> Play(string encodedUrl, [FromQuery]string source, [FromQuery]MediaFormatType format, [FromQuery]string quality, CancellationToken cancellationToken) {
-            var uriString = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encodedUrl)));
-            var mediaLink = new MediaLink(new Uri(uriString), source, format, quality);
+        public async Task<IActionResult> Play(string encodedUrl, [FromQuery]string source, [FromQuery]MediaFormatType format, [FromQuery]string quality, CancellationToken cancellationToken) {
+            if (!TryDecodeUrl(encodedUrl, out var uriString) || !Uri.TryCreate(uriString, UriKind.Absolute, out var sourceUri)) {
+                return BadRequest("Invalid encoded url.");
+            }
+            var mediaLink = new MediaLink(sourceUri, source, format, quality);
 
             var mediaProvider = HttpContext.RequestServices.GetServices<IMediaProvider>().FirstOrDefault(x => x.CanGetMedia(mediaLink));
             if (mediaProvider == null) {
@@ -89,7 +89,7 @@ namespace Void.EXStremio.Web.Controllers {
             } else if (media is PlaylistMediaSource playlistMedia) {
                 file = File(playlistMedia.Content, playlistMedia.ContentType);
             } else {
-                throw new InvalidDataException("Uknown media type.");
+                throw new InvalidDataException("Unknown media type.");
             }
 
             return file;
@@ -97,15 +97,17 @@ namespace Void.EXStremio.Web.Controllers {
 
         [HttpGet("/stream/proxy/{**encodedUrl}")]
         [HttpHead("/stream/proxy/{**encodedUrl}")]
-        public async Task<FileResult> Proxy(string encodedUrl, CancellationToken cancellationToken) {
-            var uriString = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encodedUrl)));
+        public async Task<IActionResult> Proxy(string encodedUrl, CancellationToken cancellationToken) {
+            if (!TryDecodeUrl(encodedUrl, out var uriString) || !Uri.TryCreate(uriString, UriKind.Absolute, out _)) {
+                return BadRequest("Invalid encoded url.");
+            }
 
             if (await playlistRewriter.IsPlaylistAsync(uriString, cancellationToken)) {
                 var (content, contentType) = await playlistRewriter.FetchRewrittenAsync(Request, uriString, cancellationToken);
                 return new FileContentResult(content, contentType);
             }
 
-            RangeHeaderValue rangeHeader = null;
+            RangeHeaderValue? rangeHeader = null;
             if (uriString.EndsWith(".mp4")) {
                 rangeHeader = ParseRangeHeader(Request);
             }
@@ -117,9 +119,11 @@ namespace Void.EXStremio.Web.Controllers {
             }
 
             var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+            // forward the upstream status (404/500 etc.) instead of masking failures as 200
+            Response.StatusCode = (int)response.StatusCode;
             if (response.Content.Headers.ContentRange != null) {
                 Response.Headers.Append("Content-Range", response.Content.Headers.ContentRange.ToString());
-                Response.StatusCode = (int)HttpStatusCode.PartialContent;
             }
             if (response.Headers.AcceptRanges != null) {
                 Response.Headers.Append("Accept-Ranges", string.Join(", ", response.Headers.AcceptRanges));
@@ -128,20 +132,34 @@ namespace Void.EXStremio.Web.Controllers {
                 Response.Headers.ContentLength = response.Content.Headers.ContentLength.Value;
             }
 
-            return new FileStreamResult(await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentType.MediaType);
+            var mediaType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+            return new FileStreamResult(await response.Content.ReadAsStreamAsync(), mediaType);
         }
 
-        static RangeHeaderValue ParseRangeHeader(HttpRequest request) {
+        // the encodedUrl segment is base64(utf8(uri)); client garbage must be a 400, not a 500
+        static bool TryDecodeUrl(string encodedUrl, out string? uriString) {
+            try {
+                uriString = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encodedUrl)));
+                return true;
+            } catch (FormatException) {
+                uriString = null;
+                return false;
+            }
+        }
+
+        internal static RangeHeaderValue? ParseRangeHeader(HttpRequest request) {
             if (!request.Headers.TryGetValue("Range", out var rangeValues)) { return null; }
 
             var rangeHeader = new RangeHeaderValue();
             foreach (var rangeString in rangeValues) {
-                var parts = rangeString.Replace("bytes=", "").Split('-', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length == 0 || !long.TryParse(parts[0], out var start)) { continue; }
-
-                long end = 0;
-                if (parts.Length > 1 && !long.TryParse(parts[1], out end)) { continue; }
-                rangeHeader.Ranges.Add(new RangeItemHeaderValue(start, parts.Length > 1 ? end : (long?)null));
+                // RangeHeaderValue.Parse handles open-ended (bytes=500-), suffix (bytes=-500)
+                // and multiple ranges; throws FormatException on garbage
+                try {
+                    var parsed = RangeHeaderValue.Parse(rangeString!);
+                    foreach (var range in parsed.Ranges) {
+                        rangeHeader.Ranges.Add(range);
+                    }
+                } catch (FormatException) { }
             }
 
             return rangeHeader.Ranges.Count > 0 ? rangeHeader : null;

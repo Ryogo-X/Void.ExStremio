@@ -6,6 +6,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
+using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
@@ -34,17 +35,15 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             ["aport-as.allarknow.online"] = "2a3347bd44db7621abe79c804d2b5aaef9f5020da815c1a3fb6b2203641ff19e",
         };
         // composed gE/gg/gz char permutation for the 88-char meta blob; wire[i] = g2[Sigma[i]]
-        static readonly int[] Sigma = {35,61,23,7,87,62,36,47,86,63,2,19,84,64,37,48,85,65,13,8,80,66,38,49,81,67,3,16,82,68,39,50,83,69,18,9,72,70,40,51,73,71,4,22,74,24,41,52,75,25,14,10,76,26,42,53,77,27,5,17,78,28,43,54,79,29,21,11,56,30,44,55,57,31,6,20,58,32,45,0,59,33,15,12,60,34,46,1};
+        internal static readonly int[] Sigma = {35,61,23,7,87,62,36,47,86,63,2,19,84,64,37,48,85,65,13,8,80,66,38,49,81,67,3,16,82,68,39,50,83,69,18,9,72,70,40,51,73,71,4,22,74,24,41,52,75,25,14,10,76,26,42,53,77,27,5,17,78,28,43,54,79,29,21,11,56,30,44,55,57,31,6,20,58,32,45,0,59,33,15,12,60,34,46,1};
         // the signed ts inside the blob is (now - 86393); _ref uses the un-offset now
-        const long TsOffset = 86393;
+        internal const long TsOffset = 86393;
 
         const string baseSearchUri = "https://api.alloha.tv/?token=[token]&imdb=[id]";
         const string baseSearchV2Uri = "https://apbugall.org/v2/movies/search?kp=[id]";
         const string basePlayerUri = "https://torso-as.stloadi.live/?token_movie=[token_movie]&translation=[translation]&token=[token]";
         const string PlayerOrigin = "https://torso-as.stloadi.live";
 
-        readonly TimeSpan DEFAULT_EXPIRATION = TimeSpan.FromMinutes(4 * 60);
-        readonly TimeSpan EDGE_EXPIRATION = TimeSpan.FromMinutes(2);
         readonly string CACHE_KEY_API_SEARCH;
         readonly string CACHE_KEY_STREAMS;
         readonly string CACHE_KEY_PLAYLIST;
@@ -99,7 +98,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             return true;
         }
 
-        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null, CancellationToken cancellationToken = default) {
+        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default) {
             if (id.StartsWith(PREFIX)) { id = id.Substring(PREFIX.Length); }
 
             var ckSearch = CACHE_KEY_API_SEARCH.Replace("[id]", id);
@@ -112,12 +111,14 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                     searchResponse = await client.GetFromJsonAsync<AllohaTvSearchV2Response>(uriString, cancellationToken);
                     if (searchResponse?.Data == null) { return []; }
 
-                    cache.Set(ckSearch, searchResponse, DEFAULT_EXPIRATION);
+                    cache.Set(ckSearch, searchResponse, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Search });
                 }
             }
 
-            var data = searchResponse.Data;
-            string playerUrl, translationName, bodyToken;
+            // the null check above covers both the fresh-fetch and the cache-hit path
+            var data = searchResponse.Data!;
+            string playerUrl, bodyToken;
+            string? translationName;
             long translationId;
 
             if (season.HasValue) {
@@ -130,7 +131,8 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 var translation = episodeData.Translations?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Iframe));
                 if (translation == null) { return []; }
 
-                playerUrl = translation.Iframe;
+                // the filter above guarantees a non-blank iframe
+                playerUrl = translation.Iframe!;
                 translationName = translation.Name;
                 translationId = translation.Id;
                 // the serial player takes the apbugall bearer as its token param (movies use the api key)
@@ -162,12 +164,39 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             var borthQuery = BorthQueries.TryGetValue(new Uri(playerUrl).Host, out var q) ? q : null;
             var bnsiJson = await GetBnsiJsonAsync(playerUrl, borthQuery, bodyToken, cancellationToken);
             if (bnsiJson == null) {
-                // fallback: drive a headless browser and capture the player's own /bnsi call
+                // fallback: drive a headless browser and capture the player's /bnsi request. the
+                // player's own xhr 404s (the page config blob it signs with is stale/wrong-host),
+                // so only the request is useful: its Borth header carries the per-host prefix for
+                // hosts we don't know - replay the request programmatically with a fresh
+                // viewporti blob and that prefix
                 await using var cdp = await AllohaCdpClient.LaunchAsync(playerUrl, ApBugAllBearer, logger, cancellationToken);
                 if (cdp == null) { return []; }
 
-                bnsiJson = await cdp.WaitForBnsiAsync(TimeSpan.FromSeconds(60), cancellationToken);
-                logger.LogDebug("[ALLOHA] cdp bnsi req: {Request}", await cdp.GetBnsiRequestAsync());
+                var reqLine = "";
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+                while (DateTime.UtcNow < deadline && string.IsNullOrWhiteSpace(reqLine)) {
+                    await Task.Delay(1500, cancellationToken);
+                    reqLine = await cdp.GetBnsiRequestAsync();
+                }
+                if (string.IsNullOrWhiteSpace(reqLine)) {
+                    logger.LogWarning("[ALLOHA] cdp: player never fired a /bnsi request");
+                    return [];
+                }
+
+                var capturedPrefix = "";
+                try {
+                    var hdrStart = reqLine.IndexOf(" HDR ", StringComparison.Ordinal);
+                    var bodyStart = reqLine.IndexOf(" BODY ", StringComparison.Ordinal);
+                    using var hdrDoc = System.Text.Json.JsonDocument.Parse(reqLine.Substring(hdrStart + 5, bodyStart - hdrStart - 5));
+                    var borth = hdrDoc.RootElement.GetProperty("Borth").GetString()!;
+                    capturedPrefix = borth.Substring(0, borth.IndexOf('|'));
+                } catch (Exception ex) {
+                    logger.LogWarning(ex, "[ALLOHA] cdp: cannot parse the captured borth header");
+                }
+                if (string.IsNullOrEmpty(capturedPrefix)) { return []; }
+
+                bnsiJson = await GetBnsiJsonAsync(playerUrl, capturedPrefix, bodyToken, cancellationToken);
+                if (bnsiJson == null) { return []; }
             }
 
             logger.LogDebug("[ALLOHA] bnsi json head: {Head}", bnsiJson.Substring(0, Math.Min(500, bnsiJson.Length)));
@@ -201,12 +230,12 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             }
 
             mediaStreams = results.ToArray();
-            cache.Set(ckStreams, mediaStreams, EDGE_EXPIRATION);
+            cache.Set(ckStreams, mediaStreams, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Edge });
 
             return mediaStreams;
         }
 
-        public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null, CancellationToken cancellationToken = default) {
+        public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default) {
             var uri = link.SourceUri;
             var path = uri.AbsolutePath.ToLowerInvariant();
 
@@ -283,7 +312,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 }
 
                 playlistBytes = Encoding.UTF8.GetBytes(builder.ToString());
-                cache.Set(ckPlaylist, playlistBytes, EDGE_EXPIRATION);
+                cache.Set(ckPlaylist, playlistBytes, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Edge });
 
                 return new PlaylistMediaSource(MediaMimeType.HLS, playlistBytes);
             }
@@ -303,7 +332,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
         // fetches the player page, extracts the server-rendered signed blob and the file id,
         // rebuilds the Borth header and POSTs /bnsi. returns null on any failure (incl. unknown host).
-        async Task<string?> GetBnsiJsonAsync(string playerUrl, string borthQuery, string bodyToken, CancellationToken cancellationToken = default) {
+        async Task<string?> GetBnsiJsonAsync(string playerUrl, string? borthQuery, string bodyToken, CancellationToken cancellationToken = default) {
             if (string.IsNullOrEmpty(borthQuery)) { return null; }
             try {
                 // dedicated handler: winhttp (the factory default on windows) never negotiates h2

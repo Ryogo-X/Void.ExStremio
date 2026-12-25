@@ -35,8 +35,6 @@ namespace Void.EXStremio.Web.Controllers {
 
             //    return new JsonResult(new { metas = items });
             //}
-
-            return null;
         }
     }
 }

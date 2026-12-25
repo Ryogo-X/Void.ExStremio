@@ -23,10 +23,10 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return new VeoveoCdnProvider(httpClientFactory, cache, NullLogger<VeoveoCdnProvider>.Instance);
         }
 
-        static string DecodeStreamUrl(string url) {
+        static string DecodeStreamUrl(string? url) {
             const string prefix = "/stream/proxy/";
             Assert.StartsWith(prefix, url);
-            return Encoding.UTF8.GetString(Convert.FromBase64String(url.Substring(prefix.Length)));
+            return Encoding.UTF8.GetString(Convert.FromBase64String(url!.Substring(prefix.Length)));
         }
 
         [Fact]

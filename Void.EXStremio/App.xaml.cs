@@ -16,7 +16,7 @@ namespace Void.EXStremio {
             var view = new MainView();
             view.DataContext = vm;
 
-            view.ShowDialog();
+            view.ShowAsDialog();
         }
     }
 }

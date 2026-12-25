@@ -2,7 +2,7 @@
 
 namespace Void.EXStremio.Web.Models {
     public class MetaResponse<T> where T : Meta {
-        public T Meta { get; set; }
+        public T? Meta { get; set; }
     } 
 
     public class ExtendedMeta : Meta {
@@ -30,8 +30,10 @@ namespace Void.EXStremio.Web.Models {
             if (string.IsNullOrWhiteSpace(yearString)) { return null; }
             
             var parts = yearString.Split(['-', '–'], StringSplitOptions.RemoveEmptyEntries);
+            // a range like "2010–" leaves no parts; non-numeric years ("unknown") don't parse
+            if (parts.Length == 0) { return null; }
 
-            return int.Parse(parts[0]);
+            return int.TryParse(parts[0], out var year) ? year : null;
         }
     }
 
@@ -47,60 +49,60 @@ namespace Void.EXStremio.Web.Models {
 
     public partial class Meta {
         [JsonPropertyName("awards")]
-        public string Awards { get; set; }
+        public string? Awards { get; set; }
 
         [JsonPropertyName("cast")]
-        public string[] Cast { get; set; }
+        public string[]? Cast { get; set; }
 
         [JsonPropertyName("country")]
-        public string Country { get; set; }
+        public string? Country { get; set; }
 
         [JsonPropertyName("description")]
-        public string Description { get; set; }
+        public string? Description { get; set; }
 
         [JsonPropertyName("director")]
-        public string[] Director { get; set; }
+        public string[]? Director { get; set; }
 
         [JsonPropertyName("dvdRelease")]
         public DateTimeOffset? DvdRelease { get; set; }
 
         [JsonPropertyName("genre")]
-        public string[] Genre { get; set; }
+        public string[]? Genre { get; set; }
 
         [JsonPropertyName("imdbRating")]
-        public string ImdbRating { get; set; }
+        public string? ImdbRating { get; set; }
 
         [JsonPropertyName("imdb_id")]
-        public string ImdbId { get; set; }
+        public string? ImdbId { get; set; }
 
         [JsonPropertyName("kpRating")]
-        public string KpRating { get; set; }
+        public string? KpRating { get; set; }
 
         [JsonPropertyName("kp_id")]
-        public string KpId { get; set; }
+        public string? KpId { get; set; }
         [JsonPropertyName("name")]
-        public string Name { get; set; }
+        public string? Name { get; set; }
 
         [JsonPropertyName("popularity")]
         public double Popularity { get; set; }
 
         [JsonPropertyName("poster")]
-        public Uri Poster { get; set; }
+        public Uri? Poster { get; set; }
 
         [JsonPropertyName("released")]
         public DateTimeOffset? Released { get; set; }
 
         [JsonPropertyName("runtime")]
-        public string Runtime { get; set; }
+        public string? Runtime { get; set; }
 
         [JsonPropertyName("type")]
-        public string Type { get; set; }
+        public string? Type { get; set; }
 
         [JsonPropertyName("writer")]
-        public string[] Writer { get; set; }
+        public string[]? Writer { get; set; }
 
         [JsonPropertyName("year")]
-        public string Year { get; set; }
+        public string? Year { get; set; }
 
         [JsonIgnore]
         public int? StartYear { get; set; }
@@ -109,44 +111,44 @@ namespace Void.EXStremio.Web.Models {
         public int? EndYear { get; set; }
 
         [JsonPropertyName("trailers")]
-        public Trailer[] Trailers { get; set; }
+        public Trailer[]? Trailers { get; set; }
 
         [JsonPropertyName("popularities")]
-        public Popularities Popularities { get; set; }
+        public Popularities? Popularities { get; set; }
 
         [JsonPropertyName("slug")]
-        public string Slug { get; set; }
+        public string? Slug { get; set; }
 
         [JsonPropertyName("background")]
-        public Uri Background { get; set; }
+        public Uri? Background { get; set; }
 
         [JsonPropertyName("logo")]
-        public Uri Logo { get; set; }
+        public Uri? Logo { get; set; }
 
         [JsonPropertyName("id")]
-        public string Id { get; set; }
+        public string? Id { get; set; }
 
         [JsonPropertyName("genres")]
-        public string[] Genres { get; set; }
+        public string[]? Genres { get; set; }
 
         [JsonPropertyName("releaseInfo")]
-        public string ReleaseInfo { get; set; }
+        public string? ReleaseInfo { get; set; }
 
         [JsonPropertyName("trailerStreams")]
-        public TrailerStream[] TrailerStreams { get; set; }
+        public TrailerStream[]? TrailerStreams { get; set; }
 
         [JsonPropertyName("links")]
-        public Link[] Links { get; set; }
+        public Link[]? Links { get; set; }
 
         [JsonPropertyName("behaviorHints")]
-        public BehaviorHints BehaviorHints { get; set; }
+        public BehaviorHints? BehaviorHints { get; set; }
         [JsonPropertyName("moviedb_id")]
         public long TmdbId { get; set; }
     }
 
     public partial class BehaviorHints {
         [JsonPropertyName("defaultVideoId")]
-        public string DefaultVideoId { get; set; }
+        public string? DefaultVideoId { get; set; }
 
         [JsonPropertyName("hasScheduledVideos")]
         public bool HasScheduledVideos { get; set; }
@@ -154,13 +156,13 @@ namespace Void.EXStremio.Web.Models {
 
     public partial class Link {
         [JsonPropertyName("name")]
-        public string Name { get; set; }
+        public string? Name { get; set; }
 
         [JsonPropertyName("category")]
-        public string Category { get; set; }
+        public string? Category { get; set; }
 
         [JsonPropertyName("url")]
-        public string Url { get; set; }
+        public string? Url { get; set; }
     }
 
     public partial class Popularities {
@@ -179,70 +181,17 @@ namespace Void.EXStremio.Web.Models {
 
     public partial class TrailerStream {
         [JsonPropertyName("title")]
-        public string Title { get; set; }
+        public string? Title { get; set; }
 
         [JsonPropertyName("ytId")]
-        public string YtId { get; set; }
+        public string? YtId { get; set; }
     }
 
     public partial class Trailer {
         [JsonPropertyName("source")]
-        public string Source { get; set; }
+        public string? Source { get; set; }
 
         [JsonPropertyName("type")]
-        public string Type { get; set; }
+        public string? Type { get; set; }
     }
-
-    //public enum MetaType {
-    //    Movie,
-    //    Series,
-    //    Channel,
-    //    TV
-    //}
-
-    //public enum PosterShape {
-    //    Square,
-    //    Regular,
-    //    Landscape
-    //}
-
-    //public class Video {
-    //    public string Id { get; set; }
-    //    public string Title { get; set; }
-    //    public object PublishedAt { get; set; }
-    //    public string Thumbnail { get; set; }
-    //    public Stream[] Streams { get; set; }
-    //    public bool? Available { get; set; }
-    //    public int? Season { get; set; }
-    //    public int? Episode { get; set; }
-    //    public string Trailer { get; set; }
-    //    public string Overview { get; set; }
-    //}
-
-    //public class Meta {
-    //    public string Id { get; set; }
-    //    public string Type { get; set; }
-    //    public string Name { get; set; }
-    //    public string[] Genres { get; set; }
-    //    public string Poster { get; set; }
-    //    public string PosterShape { get; set; }
-    //    public string Background { get; set; }
-    //    public string Logo { get; set; }
-    //    public string Description { get; set; }
-    //    public string ReleaseInfo { get; set; }
-    //    public string[] Director { get; set; }
-    //    public string[] Cast { get; set; }
-    //    public double? ImdbRating { get; set; }
-    //    public string DvdRelease { get; set; }
-    //    public bool? InTheaters { get; set; }
-    //    public Video[] Videos { get; set; }
-    //    public string Certification { get; set; }
-    //    public string Runtime { get; set; }
-    //    public string Language { get; set; }
-    //    public string Country { get; set; }
-    //    public string Awards { get; set; }
-    //    public string Website { get; set; }
-    //    public string IsPeered { get; set; }
-    //    public int Year { get; set; }
-    //}
 }

@@ -22,7 +22,7 @@ namespace Void.EXStremio.Web.Providers.Metadata {
 
         public async Task<ExtendedMeta?> GetAdditionalMetadataAsync(string type, string id, CancellationToken cancellationToken = default) {
             if (!id.StartsWith(PREFIX)) { throw new InvalidOperationException($"{nameof(KinopoiskMetaProvider)} does not support id: {id}"); }
-            id = id.Replace(PREFIX, "");
+            id = id.Substring(PREFIX.Length);
 
             { var client = httpClientFactory.CreateClient(KinopoiskCatalogProvider.HTTP_CLIENT_KEY);
                 var searchSuggestQuery = new GetDetailsQuery(int.Parse(id));
@@ -31,20 +31,23 @@ namespace Void.EXStremio.Web.Providers.Metadata {
                 var uri = new Uri(string.Format(baseUri, GetDetailsQuery.OPERATION_NAME));
                 var content = new StringContent(queryString, MediaTypeHeaderValue.Parse("application/json"));
                 var response = await client.PostAsync(uri, content, cancellationToken);
-                var json = await response.Content.ReadAsStringAsync();
                 var movieDetailsResponse = await response.Content.ReadFromJsonAsync<GraphqlResponse<MovieDetailsKpResponse>>();
 
+                // kinopoisk returns null movie data for unknown ids
+                var movie = movieDetailsResponse?.Data?.Movie;
+                if (movie == null) { return null; }
+
                 var meta =  new ExtendedMeta() {
-                    Year = movieDetailsResponse.Data.Movie.Year.ToString(),
-                    Description = movieDetailsResponse.Data.Movie.Description,
+                    Year = movie.Year.ToString(),
+                    Description = movie.Description,
                     KpId = id
                 };
 
-                if (!string.IsNullOrWhiteSpace(movieDetailsResponse.Data.Movie.Title.Localized)) {
-                    meta.Name = movieDetailsResponse.Data.Movie.Title.Original;
-                    meta.LocalizedTitles.Add(new LocalizedTitle("ru", movieDetailsResponse.Data.Movie.Title.Localized));
+                if (!string.IsNullOrWhiteSpace(movie.Title?.Localized)) {
+                    meta.Name = movie.Title!.Original;
+                    meta.LocalizedTitles.Add(new LocalizedTitle("ru", movie.Title.Localized!));
                 } else {
-                    meta.LocalizedTitles.Add(new LocalizedTitle("ru", movieDetailsResponse.Data.Movie.Title.Original));
+                    meta.LocalizedTitles.Add(new LocalizedTitle("ru", movie.Title?.Original ?? string.Empty));
                 }
 
                 return meta;

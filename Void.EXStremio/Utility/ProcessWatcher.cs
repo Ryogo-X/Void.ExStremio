@@ -9,10 +9,10 @@ namespace Void.EXStremio.Utility {
     internal class ProcessWatcher {
         readonly string exePath;
 
-        public event Action ProcessStarted;
-        public event Action ProcessExited;
+        public event Action? ProcessStarted;
+        public event Action? ProcessExited;
 
-        CancellationTokenSource cts;
+        CancellationTokenSource? cts;
         public bool IsProcessRunning { get; private set; }
         public bool IsWatching { get; private set; }
 
@@ -35,7 +35,7 @@ namespace Void.EXStremio.Utility {
                     if (!wasRunning && IsProcessRunning) {
                         ProcessStarted?.Invoke();
                         try {
-                            await process.WaitForExitAsync(token);
+                            await process!.WaitForExitAsync(token);
                         } catch (OperationCanceledException) { }
                         continue;
                     } else if (wasRunning && !IsProcessRunning) {
@@ -61,7 +61,8 @@ namespace Void.EXStremio.Utility {
                 return;
             }
 
-            Process.Start(exePath);
+            // the process keeps running after disposal; this only releases the handle
+            Process.Start(exePath)?.Dispose();
         }
 
         public void StopProcess() {
@@ -70,9 +71,20 @@ namespace Void.EXStremio.Utility {
             process?.Dispose();
         }
 
-        Process GetProcess() {
+        Process? GetProcess() {
             var processName = Path.GetFileNameWithoutExtension(exePath);
-            return Process.GetProcessesByName(processName).FirstOrDefault();
+            return Process.GetProcessesByName(processName).FirstOrDefault(MatchesExePath);
+        }
+
+        bool MatchesExePath(Process process) {
+            try {
+                // MainModule throws on access-denied/exited processes; those keep the old name-only behavior
+                var processPath = process.MainModule?.FileName;
+                return string.IsNullOrEmpty(processPath) ||
+                       string.Equals(processPath, exePath, StringComparison.OrdinalIgnoreCase);
+            } catch {
+                return true;
+            }
         }
     }
 }

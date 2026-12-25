@@ -24,7 +24,7 @@ namespace Void.EXStremio.Web.Services {
             // unknown extension - probe the resolved url
             var client = httpClientFactory.CreateClient("proxy");
             var headResponse = await client.GetAsync(uriString, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            var resolvedUri = headResponse.RequestMessage.RequestUri.OriginalString;
+            var resolvedUri = headResponse.RequestMessage!.RequestUri!.OriginalString;
             if (resolvedUri.EndsWith(".ts")) { return false; }
             if (resolvedUri.EndsWith(".m3u8")) { return true; }
 

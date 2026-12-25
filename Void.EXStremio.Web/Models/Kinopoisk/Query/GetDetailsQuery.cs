@@ -44,17 +44,18 @@ namespace Void.EXStremio.Web.Models.Kinopoisk.Query {
             var queryString = string.Empty;
             var assembly = Assembly.GetExecutingAssembly();
             var resourceName = assembly.GetManifestResourceNames().First(x => x.Contains(nameof(GetDetailsQuery)));
-            using (var stream = assembly.GetManifestResourceStream(resourceName)) {
+            using (var stream = assembly.GetManifestResourceStream(resourceName)!) {
                 using (var reader = new StreamReader(stream)) {
                     queryString = reader.ReadToEnd()
                         .Replace("\r\n", "");
                 }
             }
 
-            var query = new GraphqlQuery<GetDetailsQuery>();
-            query.OperationName = OPERATION_NAME;
-            query.Variables = this;
-            query.Query = queryString;
+            var query = new GraphqlQuery<GetDetailsQuery> {
+                OperationName = OPERATION_NAME,
+                Variables = this,
+                Query = queryString
+            };
 
             return query;
         }

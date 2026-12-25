@@ -7,7 +7,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
     // All streams use absolute urls so the HttpRequest (only used to absolutize
     // relative urls) is never touched and can be null.
     public class StreamAggregatorFinalizeTests {
-        static MediaStream Stream(string cdn, string provider, int quality, string url = null) {
+        static MediaStream Stream(string cdn, string provider, int quality, string? url = null) {
             return new MediaStream {
                 CdnName = cdn,
                 ProviderName = provider,
@@ -100,7 +100,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
             Assert.Equal(
                 ["allohatv", "allohatv", "allohatv", "veoveo"],
-                result.Select(x => x.CdnName).ToArray());
+                result.Select(x => x.CdnName!).ToArray());
             Assert.Equal([2160, 1080, 720, 0], result.Select(x => x.Quality).ToArray());
         }
 
@@ -112,7 +112,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
             var result = StreamAggregator.Finalize(null, streams);
 
-            Assert.Equal("exstremio | allohatv | 1080 | Dub", result[0].BehaviorHints.BingeGroup);
+            Assert.Equal("exstremio | allohatv | 1080 | Dub", result[0].BehaviorHints!.BingeGroup);
         }
     }
 }

@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -17,10 +15,15 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         readonly string playerHost;
         readonly ILogger logger;
         readonly ConcurrentDictionary<int, TaskCompletionSource<JsonDocument>> outputs = new();
-        ClientWebSocket ws;
+        // assigned by ConnectAsync, which LaunchAsync always runs before the client is used
+        ClientWebSocket? ws;
         int msgId;
-        string sessionId;
-        volatile int iframeCtxId = -1;
+        string? sessionId;
+        // every execution context the page tree creates (about:blank parent, player iframe,
+        // nested source iframe) - the /bnsi hook runs in all of them, the response lands in
+        // whichever frame actually makes the call, so poll them all
+        readonly ConcurrentDictionary<int, byte> contextIds = new();
+        CancellationTokenRegistration cancellationRegistration;
 
         AllohaCdpClient(Process proc, string profileDir, string playerHost, bool deleteProfileOnDispose, ILogger logger) {
             this.proc = proc;
@@ -30,7 +33,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             this.logger = logger;
         }
 
-        static string FindEdge() {
+        static string? FindEdge() {
             var env = Environment.GetEnvironmentVariable("ALLOHA_EDGE_PATH");
             if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) { return env; }
 
@@ -47,42 +50,40 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             return candidates.FirstOrDefault(File.Exists);
         }
 
-        static int GetFreePort() {
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
-
-        public static async Task<AllohaCdpClient> LaunchAsync(string playerUrl, string bearer, ILogger logger, CancellationToken cancellationToken = default) {
+        public static async Task<AllohaCdpClient?> LaunchAsync(string playerUrl, string bearer, ILogger logger, CancellationToken cancellationToken = default) {
             var edgePath = FindEdge();
             if (edgePath == null) { return null; }
 
-            var port = GetFreePort();
-            var profileDir = Environment.GetEnvironmentVariable("ALLOHA_EDGE_PROFILE");
-            var persistentProfile = !string.IsNullOrWhiteSpace(profileDir);
-            if (!persistentProfile) {
-                profileDir = Path.Combine(Path.GetTempPath(), "alloha-edge-" + Guid.NewGuid().ToString("N"));
-            }
-            var psi = new ProcessStartInfo(edgePath, $"--headless=new --remote-debugging-port={port} --remote-allow-origins=* --user-data-dir={profileDir} --no-first-run --no-default-browser-check --disable-extensions --disable-gpu --no-proxy-server --no-sandbox --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size=1280,720 about:blank") {
+            var envProfile = Environment.GetEnvironmentVariable("ALLOHA_EDGE_PROFILE");
+            var persistentProfile = !string.IsNullOrWhiteSpace(envProfile);
+            var profileDir = persistentProfile ? envProfile! : Path.Combine(Path.GetTempPath(), "alloha-edge-" + Guid.NewGuid().ToString("N"));
+            // port 0 lets the browser pick a free port itself (reported via DevToolsActivePort) - no pick-then-bind race
+            var psi = new ProcessStartInfo(edgePath, $"--headless=new --remote-debugging-port=0 --remote-allow-origins=* --user-data-dir={profileDir} --no-first-run --no-default-browser-check --disable-extensions --disable-gpu --no-proxy-server --no-sandbox --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size=1280,720 about:blank") {
                 UseShellExecute = false
             };
-            var proc = Process.Start(psi);
-            // a cancelled request tears the whole browser tree down
-            cancellationToken.Register(() => { try { proc.Kill(true); } catch { } });
+            var proc = Process.Start(psi)!;
 
             var playerHost = new Uri(playerUrl).Host;
             var client = new AllohaCdpClient(proc, profileDir, playerHost, !persistentProfile, logger);
-            await client.ConnectAsync(port, playerUrl, bearer, cancellationToken);
+            // a cancelled request tears the whole browser tree down; the registration is disposed with the client
+            client.cancellationRegistration = cancellationToken.Register(() => { try { proc.Kill(true); } catch { } });
+            try {
+                await client.ConnectAsync(profileDir, playerUrl, bearer, cancellationToken);
+            } catch {
+                // don't orphan the browser (or the registration) when the connect fails
+                await client.DisposeAsync();
+                throw;
+            }
             return client;
         }
 
-        async Task ConnectAsync(int port, string playerUrl, string bearer, CancellationToken cancellationToken) {
-            string browserWsUrl = null;
+        async Task ConnectAsync(string profileDir, string playerUrl, string bearer, CancellationToken cancellationToken) {
+            string? browserWsUrl = null;
             for (var i = 0; i < 60 && browserWsUrl == null; i++) {
                 await Task.Delay(500, cancellationToken);
                 try {
+                    // the browser writes the port it actually bound to DevToolsActivePort (remote-debugging-port=0)
+                    var port = (await File.ReadAllLinesAsync(Path.Combine(profileDir, "DevToolsActivePort"), cancellationToken))[0];
                     using var hc = new HttpClient();
                     var json = await hc.GetStringAsync($"http://127.0.0.1:{port}/json/version");
                     using var doc = JsonDocument.Parse(json);
@@ -98,7 +99,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
             // discover the page target and attach with a flattened session
             await SendAsync("Target.setDiscoverTargets", new { discover = true });
-            string targetId = null;
+            string? targetId = null;
             for (var i = 0; i < 40 && targetId == null; i++) {
                 await Task.Delay(250, cancellationToken);
                 var r = await SendAsync("Target.getTargets");
@@ -117,15 +118,20 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             await SendAsync("Network.setExtraHTTPHeaders", new {
                 headers = new {
                     Authorization = $"Bearer {bearer}",
-                    Referer = "https://alloha.tv/"
+                    Referer = "https://alloha.tv/",
+                    // the borth middleware 404s /bnsi requests whose Origin doesn't match the
+                    // player host; same-origin XHRs from the player page carry no Origin header,
+                    // so set it explicitly
+                    Origin = $"https://{playerHost}"
                 }
             });
 
-            // capture the /bnsi XHR response inside the player iframe
+            // capture the /bnsi XHR request inside the player iframe (the player's own response
+            // 404s - the page config blob it signs with is stale/wrong-host - so only the
+            // request is useful: its Borth header carries the per-host prefix)
             const string hookScript = @"
 (function(){
   try {
-    window.__cap = [];
     window.__bnsiReq = '';
     var oo = XMLHttpRequest.prototype.open;
     var os = XMLHttpRequest.prototype.send;
@@ -136,9 +142,6 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
       var self = this;
       if (this.__u && this.__u.indexOf('/bnsi') >= 0) {
         try { window.__bnsiReq = 'REQ ' + self.__m + ' ' + self.__u + ' HDR ' + JSON.stringify(self.__h) + ' BODY ' + String(body); } catch(e){}
-        this.addEventListener('load', function(){
-          try { window.__cap.push('RESP ' + self.__u + ' => ' + String(self.responseText)); } catch(e){}
-        });
       }
       return os.apply(this, arguments);
     };
@@ -155,74 +158,48 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             });
         }
 
-        // polls the player iframe until the /bnsi response is captured; returns its raw json body
-        public async Task<string> WaitForBnsiAsync(TimeSpan timeout, CancellationToken cancellationToken = default) {
-            var deadline = DateTime.UtcNow + timeout;
-            while (DateTime.UtcNow < deadline) {
-                await Task.Delay(1500, cancellationToken);
-
-                if (iframeCtxId < 0) { continue; }
-
-                var expression = @"(function(){
-                    try {
-                        var c = window.__cap || [];
-                        var first = null;
-                        for (var i = 0; i < c.length; i++) {
-                            if (c[i].indexOf('RESP ') === 0 && c[i].indexOf('/bnsi') >= 0) {
-                                var body = c[i].substring(c[i].indexOf(' => ') + 4);
-                                if (body.indexOf('hlsSource') >= 0) { return body; }
-                                if (!first) { first = body; }
-                            }
-                        }
-                        return JSON.stringify({ href: location.href, cap: c.slice(0, 8).map(function(s){ return s.slice(0, 200); }) });
-                    } catch(e) { return 'ERR ' + e; }
-                })()";
-                var r = await SendAsync("Runtime.evaluate", new {
-                    contextId = iframeCtxId,
-                    expression,
-                    returnByValue = true
-                }).WaitAsync(cancellationToken);
-                var value = r.RootElement
-                    .GetProperty("result").GetProperty("result");
-                var raw = r.RootElement.GetRawText();
-                logger.LogDebug("[CDP] poll ctx={ContextId} raw={Raw}", iframeCtxId, raw.Substring(0, Math.Min(300, raw.Length)));
-                if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("value", out var valueProp)) {
-                    var s = valueProp.ValueKind == JsonValueKind.String ? valueProp.GetString() : valueProp.GetRawText();
-                    if (s != null && !s.StartsWith("ERR ") && !s.StartsWith("{\"href\"")) { return s; }
-                }
-            }
-            throw new TimeoutException("Timed out waiting for the /bnsi response.");
-        }
-
         // returns the captured /bnsi request line (method, url, headers incl. Borth, body), or empty
         public async Task<string> GetBnsiRequestAsync() {
-            if (iframeCtxId < 0) { return ""; }
-            var r = await SendAsync("Runtime.evaluate", new {
-                contextId = iframeCtxId,
-                expression = "window.__bnsiReq || ''",
-                returnByValue = true
-            });
-            try {
-                return r.RootElement.GetProperty("result").GetProperty("result").GetString() ?? "";
-            } catch { return ""; }
+            foreach (var ctxId in contextIds.Keys) {
+                var r = await SendAsync("Runtime.evaluate", new {
+                    contextId = ctxId,
+                    expression = "window.__bnsiReq || ''",
+                    returnByValue = true
+                });
+                try {
+                    var value = r.RootElement.GetProperty("result").GetProperty("result").GetProperty("value");
+                    if (value.ValueKind != JsonValueKind.String) { continue; }
+                    var s = value.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) { return s; }
+                } catch { }
+            }
+            return "";
         }
 
-        Task<JsonDocument> SendAsync(string method, object @params = null) {
+        // a response that never arrives (dead websocket) must not hang the caller forever
+        static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
+
+        async Task<JsonDocument> SendAsync(string method, object? @params = null) {
             var id = Interlocked.Increment(ref msgId);
             var tcs = new TaskCompletionSource<JsonDocument>();
             outputs[id] = tcs;
             var obj = new Dictionary<string, object> { ["id"] = id, ["method"] = method };
             if (@params != null) { obj["params"] = @params; }
             if (sessionId != null) { obj["sessionId"] = sessionId; }
-            _ = ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj))), WebSocketMessageType.Text, true, CancellationToken.None);
-            return tcs.Task;
+            _ = ws!.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj))), WebSocketMessageType.Text, true, CancellationToken.None);
+
+            try {
+                return await tcs.Task.WaitAsync(ResponseTimeout);
+            } finally {
+                outputs.TryRemove(id, out _);
+            }
         }
 
         async Task ReceiveLoopAsync() {
             var buf = new byte[1 << 20];
             var sb = new StringBuilder();
             try {
-                while (ws.State == WebSocketState.Open) {
+                while (ws!.State == WebSocketState.Open) {
                     WebSocketReceiveResult res;
                     sb.Clear();
                     do {
@@ -245,15 +222,13 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                             var ctx = p.GetProperty("context");
                             var ctxOrigin = ctx.TryGetProperty("origin", out var co) ? co.GetString() : "";
                             logger.LogDebug("[CDP] ctx origin={Origin} id={Id} playerHost={PlayerHost}", ctxOrigin, ctx.GetProperty("id").GetInt32(), playerHost);
-                            if (ctxOrigin.Contains(playerHost)) {
-                                Interlocked.CompareExchange(ref iframeCtxId, ctx.GetProperty("id").GetInt32(), -1);
-                            }
+                            contextIds.TryAdd(ctx.GetProperty("id").GetInt32(), 0);
                         } else if (method == "Network.requestWillBeSent") {
-                            var reqUrl = p.GetProperty("request").GetProperty("url").GetString();
+                            var reqUrl = p.GetProperty("request").GetProperty("url").GetString()!;
                             if (!reqUrl.StartsWith("data:")) { logger.LogDebug("[CDP] req {Url}", reqUrl.Substring(0, Math.Min(150, reqUrl.Length))); }
                             if (reqUrl.Contains("bnsi")) { logger.LogDebug("[CDP] REQ FULL {Request}", p.GetProperty("request").GetRawText()); }
                         } else if (method == "Network.responseReceived") {
-                            var respUrl = p.GetProperty("response").GetProperty("url").GetString();
+                            var respUrl = p.GetProperty("response").GetProperty("url").GetString()!;
                             var status = p.GetProperty("response").GetProperty("status").GetInt32();
                             if (respUrl.Contains("bnsi") || respUrl.Contains("stat")) { logger.LogDebug("[CDP] resp {Status} {Url}", status, respUrl.Substring(0, Math.Min(120, respUrl.Length))); }
                         }
@@ -263,6 +238,8 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         }
 
         public async ValueTask DisposeAsync() {
+            // disposing the default registration is a no-op
+            cancellationRegistration.Dispose();
             try { ws?.Dispose(); } catch { }
             try { proc.Kill(true); } catch { }
             if (deleteProfileOnDispose) { try { Directory.Delete(profileDir, true); } catch { } }

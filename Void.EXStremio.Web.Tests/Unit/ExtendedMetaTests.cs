@@ -20,7 +20,16 @@ namespace Void.EXStremio.Web.Tests.Unit {
         [InlineData(null)]
         [InlineData("")]
         [InlineData("   ")]
-        public void GetYear_Missing_ReturnsNull(string year) {
+        public void GetYear_Missing_ReturnsNull(string? year) {
+            Assert.Null(new ExtendedMeta { Year = year }.GetYear());
+        }
+
+        [Theory]
+        [InlineData("unknown")]
+        [InlineData("20th century")]
+        [InlineData("-")]
+        [InlineData("–")] // dash-only range leaves no parts to parse
+        public void GetYear_NonNumeric_ReturnsNull(string year) {
             Assert.Null(new ExtendedMeta { Year = year }.GetYear());
         }
 

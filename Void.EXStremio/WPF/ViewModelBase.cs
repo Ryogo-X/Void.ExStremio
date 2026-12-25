@@ -4,9 +4,9 @@ using System.Runtime.CompilerServices;
 
 namespace Void.EXStremio.WPF {
     public abstract class ViewModelBase : INotifyPropertyChanged {
-        public event PropertyChangedEventHandler PropertyChanged;
+        public event PropertyChangedEventHandler? PropertyChanged;
 
-        protected bool Set<T>(ref T field, T newValue = default, [CallerMemberName] string propertyName = null) {
+        protected bool Set<T>(ref T field, T newValue = default!, [CallerMemberName] string? propertyName = null) {
             if (EqualityComparer<T>.Default.Equals(field, newValue)) { return false; }
 
             field = newValue;
@@ -16,7 +16,7 @@ namespace Void.EXStremio.WPF {
             return true;
         }
 
-        protected void Notify([CallerMemberName] string propertyName = null) {
+        protected void Notify([CallerMemberName] string? propertyName = null) {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
         }
     }

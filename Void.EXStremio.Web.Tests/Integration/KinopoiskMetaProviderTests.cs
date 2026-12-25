@@ -52,9 +52,11 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
-        public async Task GetAdditionalMetadataAsync_UnknownId_Throws() {
-            // Kinopoisk returns null movie data for unknown ids; the provider dereferences it without a null check
-            await Assert.ThrowsAsync<NullReferenceException>(() => provider.GetAdditionalMetadataAsync("movie", "kp999999999"));
+        public async Task GetAdditionalMetadataAsync_UnknownId_ReturnsNull() {
+            // kinopoisk returns null movie data for unknown ids; the provider returns null instead of dereferencing it
+            var meta = await provider.GetAdditionalMetadataAsync("movie", "kp999999999");
+
+            Assert.Null(meta);
         }
 
         [Fact]

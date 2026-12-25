@@ -5,8 +5,8 @@ namespace Void.EXStremio.WPF {
     public class RelayCommand<T> : ICommand {
         #region Fields
 
-        readonly Action<T> _execute = null;
-        readonly Predicate<T> _canExecute = null;
+        readonly Action<T>? _execute = null;
+        readonly Predicate<T>? _canExecute = null;
 
         #endregion // Fields
 
@@ -21,7 +21,7 @@ namespace Void.EXStremio.WPF {
         /// </summary>
         /// <param name="execute">The execution logic.</param>
         /// <param name="canExecute">The execution status logic.</param>
-        public RelayCommand(Action<T> execute, Predicate<T> canExecute) {
+        public RelayCommand(Action<T> execute, Predicate<T>? canExecute) {
             _execute = execute ?? throw new ArgumentNullException("execute");
             _canExecute = canExecute;
         }
@@ -30,17 +30,17 @@ namespace Void.EXStremio.WPF {
 
         #region ICommand Members
 
-        public bool CanExecute(object parameter) {
-            return _canExecute == null ? true : _canExecute((T)parameter);
+        public bool CanExecute(object? parameter) {
+            return _canExecute == null ? true : _canExecute((T)parameter!);
         }
 
-        public event EventHandler CanExecuteChanged {
+        public event EventHandler? CanExecuteChanged {
             add { CommandManager.RequerySuggested += value; }
             remove { CommandManager.RequerySuggested -= value; }
         }
 
-        public void Execute(object parameter) {
-            _execute((T)parameter);
+        public void Execute(object? parameter) {
+            _execute!((T)parameter!);
         }
 
         #endregion // ICommand Members

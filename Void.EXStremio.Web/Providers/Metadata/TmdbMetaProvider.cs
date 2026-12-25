@@ -59,24 +59,25 @@ namespace Void.EXStremio.Web.Providers.Metadata {
 
             if (type == "movie") {
                 var response = await client.GetFromJsonAsync<MovieTmdbResponse>(uri, cancellationToken);
+                if (response == null) { return null; }
 
                 var meta = new ExtendedMeta();
                 meta.Name = response.Title;
                 // TODO: FIX?
                 //meta.OriginalName = response.OriginalTitle;
-                meta.Year = response.ReleaseDate.Year.ToString();
+                meta.Year = response.ReleaseDate?.Year.ToString();
                 meta.Type = "movie";
                 meta.TmdbId = response.Id;
-                meta.ImdbId = response.ExternalIds.ImdbId;
+                meta.ImdbId = response.ExternalIds?.ImdbId;
                 var altTitles = response.AlternativeTitles
                     ?.Titles
-                    ?.Select(x => x.Title)?.ToArray()
+                    ?.Select(x => x.Title ?? string.Empty).ToArray()
                     ?? [];
                 meta.AlternativeTitles.AddRange(altTitles);
                 var localizedTitles = response.Translations?
                     .Translations
-                    ?.Where(x => !string.IsNullOrWhiteSpace(x.Data.Title))
-                    ?.Select(x => new LocalizedTitle(x.CountryCode, x.Data.Title))
+                    ?.Where(x => !string.IsNullOrWhiteSpace(x.Data?.Title))
+                    ?.Select(x => new LocalizedTitle(x.CountryCode!, x.Data!.Title!))
                     ?.ToArray()
                     ?? [];
                 meta.LocalizedTitles.AddRange(localizedTitles);
@@ -84,27 +85,28 @@ namespace Void.EXStremio.Web.Providers.Metadata {
                 return meta;
             } else if (type == "series") {
                 var response = await client.GetFromJsonAsync<TvTmdbResponse>(uri, cancellationToken);
+                if (response == null) { return null; }
 
                 var meta = new ExtendedMeta();
                 meta.Name = response.Title;
                 // TODO: FIX?
                 //meta.OriginalName = response.OriginalTitle;
-                meta.Year = response.StartDate.Value.Year.ToString();
+                meta.Year = response.StartDate?.Year.ToString();
                 meta.StartYear = response.StartDate.HasValue ? response.StartDate.Value.Year : null;
                 meta.EndYear = response.EndDate.HasValue ? response.EndDate.Value.Year : null;
                 meta.Type = "series";
                 meta.TmdbId = response.Id;
-                meta.ImdbId = response.ExternalIds.ImdbId;
+                meta.ImdbId = response.ExternalIds?.ImdbId;
                 var altTitles = response.AlternativeTitles
                     ?.Results
-                    ?.Select(x => x.Title)
+                    ?.Select(x => x.Title ?? string.Empty)
                     ?.ToArray()
                     ?? [];
                 meta.AlternativeTitles.AddRange(altTitles);
                 var localizedTitles = response.Translations?
                     .Translations
-                    ?.Where(x => !string.IsNullOrWhiteSpace(x.Data.Name))
-                    ?.Select(x => new LocalizedTitle(x.CountryCode, x.Data.Name))
+                    ?.Where(x => !string.IsNullOrWhiteSpace(x.Data?.Name))
+                    ?.Select(x => new LocalizedTitle(x.CountryCode!, x.Data!.Name!))
                     ?.ToArray()
                     ?? [];
                 meta.LocalizedTitles.AddRange(localizedTitles);
@@ -126,13 +128,13 @@ namespace Void.EXStremio.Web.Providers.Metadata {
 
             int? tmdbId = null;
             if (type == "movie") {
-                tmdbId = response.MovieResults?.FirstOrDefault()?.Id;
+                tmdbId = response?.MovieResults?.FirstOrDefault()?.Id;
             } else if (type == "series") {
-                tmdbId = response.TvResults?.FirstOrDefault()?.Id;
+                tmdbId = response?.TvResults?.FirstOrDefault()?.Id;
             }
 
             if (tmdbId.HasValue) {
-                return await GetTmdbMetadata(type, tmdbId.ToString(), cancellationToken);
+                return await GetTmdbMetadata(type, tmdbId.Value.ToString(), cancellationToken);
             }
 
             return null;

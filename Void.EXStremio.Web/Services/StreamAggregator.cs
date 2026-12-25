@@ -15,7 +15,7 @@ namespace Void.EXStremio.Web.Services {
             this.logger = logger;
         }
 
-        public async Task<List<MediaStream>> GetStreamsAsync(HttpRequest request, IReadOnlyList<string> ids, int? season, int? episode, ExtendedMeta meta, CancellationToken cancellationToken = default) {
+        public async Task<List<MediaStream>> GetStreamsAsync(HttpRequest request, IReadOnlyList<string> ids, int? season, int? episode, ExtendedMeta? meta, CancellationToken cancellationToken = default) {
             var streams = new List<MediaStream>();
             var streamProviders = serviceProvider.GetServices<IMediaProvider>();
             await Parallel.ForEachAsync(streamProviders, cancellationToken, async (streamProvider, token) => {
@@ -53,7 +53,8 @@ namespace Void.EXStremio.Web.Services {
             return Finalize(request, streams);
         }
 
-        internal static List<MediaStream> Finalize(HttpRequest request, List<MediaStream> streams) {
+        // request is only used to absolutize relative urls - tests with absolute urls pass null
+        internal static List<MediaStream> Finalize(HttpRequest? request, List<MediaStream> streams) {
             // drop sub-hd streams when hd ones exist (quality 0 = unknown, always kept)
             var hasHdStreams = streams.Any(stream => stream.Quality == 0 || stream.Quality > 640);
             if (hasHdStreams) {
@@ -71,9 +72,9 @@ namespace Void.EXStremio.Web.Services {
 
             // absolutize relative urls
             foreach (var stream in streams) {
-                if (stream.Url.StartsWith("http")) { continue; }
+                if (string.IsNullOrEmpty(stream.Url) || stream.Url.StartsWith("http")) { continue; }
 
-                stream.Url = UrlBuilder.AbsoluteUrl(request, stream.Url).ToString();
+                stream.Url = UrlBuilder.AbsoluteUrl(request!, stream.Url).ToString();
             }
 
             // binge groups

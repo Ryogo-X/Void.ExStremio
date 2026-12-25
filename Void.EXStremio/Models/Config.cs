@@ -7,7 +7,7 @@ using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Models {
     public interface IConfig {
-        string StremioExePath { get; }
+        string? StremioExePath { get; }
         public bool StartStremio { get; }
         public bool CloseStremio { get; }
         public bool CloseWithStremio { get; }
@@ -17,15 +17,15 @@ namespace Void.EXStremio.Models {
 
     internal class Config : IConfig {
         readonly static string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
-        public string StremioExePath { get; set; }
+        public string? StremioExePath { get; set; }
         public bool StartStremio { get; set; }
         public bool CloseStremio { get; set; }
         public bool CloseWithStremio { get; set; }
 
-        public string TmdbApiKey { get; set; }
-        public string AllohaTvApiKey { get; set; }
+        public string? TmdbApiKey { get; set; }
+        public string? AllohaTvApiKey { get; set; }
 
-        public static Config Load() {
+        public static Config? Load() {
             if (!File.Exists(path)) { return null; }
 
             try {

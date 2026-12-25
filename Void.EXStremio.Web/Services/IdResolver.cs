@@ -47,11 +47,11 @@ namespace Void.EXStremio.Web.Services {
                 }
 
                 if (!string.IsNullOrWhiteSpace(kpId)) {
-                    cache.Set(ckMapping, kpId, TimeSpan.FromHours(24));
+                    cache.Set(ckMapping, kpId, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Id });
                 } else {
                     // negative cache - avoid hammering id providers on repeated failures
                     kpId = string.Empty;
-                    cache.Set(ckMapping, kpId, TimeSpan.FromMinutes(1));
+                    cache.Set(ckMapping, kpId, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                     logger.LogWarning($"Not able to retrieve KP id for (id: {imdbId})");
                 }
             }

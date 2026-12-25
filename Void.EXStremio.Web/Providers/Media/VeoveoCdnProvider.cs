@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Providers.Media {
@@ -16,8 +17,6 @@ namespace Void.EXStremio.Web.Providers.Media {
         const string kpBaseUri = "https://api.rstprgapipt.com/balancer-api/iframe?kp=[ID]";
 
         const string apiBaseUri = "https://api.rstprgapipt.com/balancer-api/proxy/playlists";
-        const string apiMetaUri = "/catalog-api/contents/[CNT_ID]";
-        const string apiSeasonsUri = "/catalog-api/contents/[CNT_ID]/seasons";
         const string apiEpisodesUri = "/catalog-api/episodes?content-id=[CNT_ID]";
 
         readonly string CACHE_KEY_ID;
@@ -43,7 +42,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             return false;
         }
 
-        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta meta = null, CancellationToken cancellationToken = default) {
+        public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default) {
             var cacheKey = CACHE_KEY_ID.Replace("[ID]", id);
 
             var client = httpClientFactory.CreateClient(nameof(VeoveoCdnProvider));
@@ -51,56 +50,61 @@ namespace Void.EXStremio.Web.Providers.Media {
             client.DefaultRequestHeaders.Referrer = new Uri("https://veoveo.io/");
             // the kp query param expects the bare numeric id (kp447301 -> 447301)
             var apiId = id.StartsWith(kpPrefix) ? id.Substring(kpPrefix.Length) : id;
-            string baseUri = null;
+            string? baseUri = null;
             if (id.StartsWith(imdbPrefix)) {
                 baseUri = imdbBaseUri;
             } else if (id.StartsWith(kpPrefix)) {
                 baseUri = kpBaseUri;
             } else {
                 logger.LogWarning($"VeoVeoCdnProvider: Unsupported id format: {id}");
-                return await Task.FromResult(new MediaStream[0]);
+                return new MediaStream[0];
             }
 
             string? contentId;
-            HttpResponseMessage response = null;
+            HttpResponseMessage? response = null;
             if (!cache.TryGetValue(cacheKey, out contentId)) {
                 response = await client.GetAsync(baseUri.Replace("[ID]", apiId), cancellationToken);
                 if (!response.IsSuccessStatusCode) {
                     // negative cache - avoid hammering the iframe endpoint on repeated failures
-                    cache.Set(cacheKey, string.Empty, TimeSpan.FromMinutes(1));
+                    cache.Set(cacheKey, string.Empty, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                     logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
 
-                    return await Task.FromResult(new MediaStream[0]);
+                    return new MediaStream[0];
                 }
 
                 var html = await response.Content.ReadAsStringAsync();
-                //var apiBaseUri = Regex.Match(html, "window.ENV_BASE_URL='(?<api_base>.*?)';").Groups["api_base"].Value;
                 var newContentId = Regex.Match(html, "window.MOVIE_ID=(?<id>[0-9]*?);").Groups["id"].Value;
                 if (string.IsNullOrWhiteSpace(newContentId)) {
-                    cache.Set(cacheKey, string.Empty, TimeSpan.FromMinutes(1));
+                    cache.Set(cacheKey, string.Empty, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                     logger.LogError($"VeoVeoCdnProvider: Failed to get content-id for: {id}. Status code: {response.StatusCode}");
 
-                    return await Task.FromResult(new MediaStream[0]);
+                    return new MediaStream[0];
                 }
 
-                cache.Set(cacheKey, newContentId, TimeSpan.FromHours(24));
+                cache.Set(cacheKey, newContentId, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Id });
                 contentId = newContentId;
             }
 
             if (string.IsNullOrWhiteSpace(contentId)) {
-                return await Task.FromResult(new MediaStream[0]);
+                return new MediaStream[0];
             }
 
             response = await client.GetAsync(apiBaseUri + apiEpisodesUri.Replace("[CNT_ID]", contentId), cancellationToken);
             if (!response.IsSuccessStatusCode) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId}. Status code: {response.StatusCode}");
 
-                return await Task.FromResult(new MediaStream[0]);
+                return new MediaStream[0];
             }
 
             var episodeJson = await response.Content.ReadAsStringAsync();
             var episodeItems = await JsonSerializerExt.DeserializeAsync<EpisodeItem[]>(episodeJson);
-            EpisodeItem item = null;
+            if (episodeItems == null) {
+                logger.LogError($"VeoVeoCdnProvider: Failed to deserialize episodes for content-id {contentId}.");
+
+                return new MediaStream[0];
+            }
+
+            EpisodeItem? item = null;
             if (season.HasValue && episode.HasValue) {
                 item = episodeItems.FirstOrDefault(x => x.Season?.Order == season && x.Order == episode);
             } else {
@@ -110,7 +114,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             if (item == null) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to get streams for content-id {contentId} - cannot get episode. Status code: {response.StatusCode}");
 
-                return await Task.FromResult(new MediaStream[0]);
+                return new MediaStream[0];
             }
 
             // movies have a null master path - the file lives in the first episode variant
@@ -121,7 +125,7 @@ namespace Void.EXStremio.Web.Providers.Media {
             if (string.IsNullOrWhiteSpace(url)) {
                 logger.LogError($"VeoVeoCdnProvider: Failed to get stream url for content-id {contentId}.");
 
-                return await Task.FromResult(new MediaStream[0]);
+                return new MediaStream[0];
             }
 
             var stream = new MediaStream();
@@ -135,11 +139,12 @@ namespace Void.EXStremio.Web.Providers.Media {
 
             stream.Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url));
 
-            return await Task.FromResult(new MediaStream[] { stream });
+            return new MediaStream[] { stream };
         }
 
-        public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue range = null, CancellationToken cancellationToken = default) {
-            throw new NotImplementedException();
+        public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default) {
+            // unreachable - CanGetMedia is false: veoveo streams are fetched via /stream/proxy, never /stream/play
+            throw new NotSupportedException("VeoveoCdnProvider does not serve play links; its streams go through /stream/proxy.");
         }
 
         #region IProxifiedMediaProvider
@@ -165,17 +170,17 @@ namespace Void.EXStremio.Web.Providers.Media {
 
         public class EpisodeItem {
             public int Id { get; set; }
-            public string Title { get; set; }
-            public string OriginalTitle { get; set; }
-            public object Description { get; set; }
-            public string m3u8MasterFilePath { get; set; }
+            public string? Title { get; set; }
+            public string? OriginalTitle { get; set; }
+            public object? Description { get; set; }
+            public string? m3u8MasterFilePath { get; set; }
             public int Order { get; set; }
-            public SeasonInfo Season { get; set; }
-            public object WatchedAt { get; set; }
-            public object WatchProgress { get; set; }
+            public SeasonInfo? Season { get; set; }
+            public object? WatchedAt { get; set; }
+            public object? WatchProgress { get; set; }
             public bool? IsCompleted { get; set; }
             public double? UploadDate { get; set; }
-            public List<EpisodeVariant> EpisodeVariants { get; set; }
+            public List<EpisodeVariant>? EpisodeVariants { get; set; }
         }
 
         public class SeasonInfo {
@@ -187,9 +192,9 @@ namespace Void.EXStremio.Web.Providers.Media {
             public int Id { get; set; }
             public int EpisodeId { get; set; }
             public int Duration { get; set; }
-            public string Filepath { get; set; }
-            public string PreviewImageFilepath { get; set; }
-            public string Title { get; set; }
+            public string? Filepath { get; set; }
+            public string? PreviewImageFilepath { get; set; }
+            public string? Title { get; set; }
         }
     }
 }

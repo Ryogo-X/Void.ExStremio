@@ -8,10 +8,10 @@ namespace Void.EXStremio.ViewModels {
     internal class SettingsViewModel : ViewModelBase, ICanRequestClose {
         readonly AppRoot appRoot;
 
-        public event Action<bool?> CloseRequest;
+        public event Action<bool?>? CloseRequest;
 
-        string executablePath;
-        public string ExecutablePath {
+        string? executablePath;
+        public string? ExecutablePath {
             get { return executablePath; }
             set {
                 executablePath = value;

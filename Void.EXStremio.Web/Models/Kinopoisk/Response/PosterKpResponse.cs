@@ -3,7 +3,7 @@
 namespace Void.EXStremio.Web.Models.Kinopoisk.Response {
     public class PosterKpResponse {
         [JsonPropertyName("avatarsUrl")]
-        public string Url { get; set; }
-        public string FallbackUrl { get; set; }
+        public string? Url { get; set; }
+        public string? FallbackUrl { get; set; }
     }
 }
