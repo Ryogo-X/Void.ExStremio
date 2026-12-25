@@ -16,6 +16,9 @@ namespace Void.EXStremio.Web.Tests.Integration {
     // AllohaTvCdnProvider does (fresh viewporti blob + the host's borth prefix - the player's
     // own xhr 404s because the page config it signs with is stale/wrong-host).
     // Requires the ALLOHA_API_KEY environment variable and a local Edge/Chromium install.
+    // The collection keeps it out of parallel with SharedCdpBrowserTests - two edge
+    // instances on the same default profile fight over the profile lock.
+    [Collection("CdpBrowser")]
     public class AllohaCdpClientTests {
         const string ApBugAllBearer = "22c8122334d050de1bfc97bd08aa5e";
         // borth query prefix for the torso player host (mirrors AllohaTvCdnProvider.BorthQueries)

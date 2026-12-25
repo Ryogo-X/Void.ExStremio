@@ -89,12 +89,12 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
         // returns the captured /bnsi request line (method, url, headers incl. Borth, body), or empty
         public async Task<string> GetBnsiRequestAsync() {
             foreach (var ctxId in contextIds.Keys) {
-                var r = await page.SendAsync("Runtime.evaluate", new {
-                    contextId = ctxId,
-                    expression = "window.__bnsiReq || ''",
-                    returnByValue = true
-                });
                 try {
+                    var r = await page.SendAsync("Runtime.evaluate", new {
+                        contextId = ctxId,
+                        expression = "window.__bnsiReq || ''",
+                        returnByValue = true
+                    });
                     var value = r.RootElement.GetProperty("result").GetProperty("result").GetProperty("value");
                     if (value.ValueKind != JsonValueKind.String) { continue; }
                     var s = value.GetString();

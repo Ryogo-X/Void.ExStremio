@@ -7,6 +7,9 @@ namespace Void.EXStremio.Web.Tests.Unit {
     // Tests for the shared cdp browser: env resolution, idle shutdown + respawn, tab
     // isolation and closing. The browser tests launch a real headless edge (this machine
     // has one); they share a class so xunit runs them sequentially (env vars are global).
+    // The collection keeps them out of parallel with AllohaCdpClientTests - two edge
+    // instances on the same default profile fight over the profile lock.
+    [Collection("CdpBrowser")]
     public class SharedCdpBrowserTests {
         static readonly ILogger<SharedCdpBrowser> Logger = NullLogger<SharedCdpBrowser>.Instance;
 
