@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.Zetflix.Models;
 using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
@@ -16,7 +17,8 @@ namespace Void.EXStremio.Web.Providers.Media.Zetflix {
     // balanced json root: movies [{title,file}], serials [{title,folder:[{title,folder:[...]]}]}).
     // The obrut zone sits behind the DDoS-Guard "invisible" wall - the wsdk.js fingerprint ->
     // /include/collect -> wd_approval cookie cycle only completes in a real browser, so the embed
-    // is read through headless Edge (ZetflixCdpClient). Fallback on the same host: the packed
+    // is read through the shared headless edge (SharedCdpBrowser - its persistent profile keeps
+    // the wall cookie alive across requests). Fallback on the same host: the packed
     // videodb.php?kp= page, which yields its Playerjs file:[...] config once executed in the
     // browser too. The stream urls are quality-tagged ([1080p]url,[720p]...) and go through
     // /stream/proxy like the other balancers'.
@@ -36,13 +38,15 @@ namespace Void.EXStremio.Web.Providers.Media.Zetflix {
         readonly string CACHE_KEY_STREAMS;
 
         readonly ILogger<ZetflixCdnProvider> logger;
+        readonly SharedCdpBrowser cdpBrowser;
 
         public override string ServiceName {
             get { return "Zetflix"; }
         }
 
-        public ZetflixCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, ILogger<ZetflixCdnProvider> logger) : base(httpClientFactory, cache) {
+        public ZetflixCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, SharedCdpBrowser cdpBrowser, ILogger<ZetflixCdnProvider> logger) : base(httpClientFactory, cache) {
             this.logger = logger;
+            this.cdpBrowser = cdpBrowser;
 
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[se]";
         }
@@ -92,9 +96,9 @@ namespace Void.EXStremio.Web.Providers.Media.Zetflix {
             var obrutUrl = ResolveUrl(iframeSrc, goHost);
 
             // both stream sources need js execution (the obrut wall / the packed videodb page),
-            // so one browser session serves both attempts
+            // so one browser tab serves both attempts
             MediaStream[]? streams = null;
-            await using var cdp = await ZetflixCdpClient.LaunchAsync(logger, cancellationToken);
+            await using var cdp = await cdpBrowser.AcquirePageAsync(cancellationToken);
             if (cdp == null) {
                 logger.LogWarning("Zetflix: no edge/chromium found - the obrut wall and the packed videodb page both need a browser");
                 return [];
@@ -130,7 +134,7 @@ namespace Void.EXStremio.Web.Providers.Media.Zetflix {
         }
 
         #region obrut embed
-        async Task<MediaStream[]?> GetObrutStreamsAsync(ZetflixCdpClient cdp, string obrutUrl, string pageUrl, int seasonNumber, int? episode, ExtendedMeta? meta, CancellationToken cancellationToken) {
+        async Task<MediaStream[]?> GetObrutStreamsAsync(CdpPage cdp, string obrutUrl, string pageUrl, int seasonNumber, int? episode, ExtendedMeta? meta, CancellationToken cancellationToken) {
             await cdp.NavigateAsync(obrutUrl, pageUrl, cancellationToken);
 
             // the wall serves the challenge shell first; the real embed (new Player(...)) lands
@@ -289,7 +293,7 @@ namespace Void.EXStremio.Web.Providers.Media.Zetflix {
         #endregion
 
         #region videodb.php fallback
-        async Task<MediaStream[]?> GetVideodbStreamsAsync(ZetflixCdpClient cdp, string kpId, int? season, int? episode, ExtendedMeta? meta, CancellationToken cancellationToken) {
+        async Task<MediaStream[]?> GetVideodbStreamsAsync(CdpPage cdp, string kpId, int? season, int? episode, ExtendedMeta? meta, CancellationToken cancellationToken) {
             var videodbUrl = videodbUriTemplate
                 .Replace("[kp]", kpId)
                 .Replace("[season]", season.HasValue ? $"&season={season.Value}" : "");
