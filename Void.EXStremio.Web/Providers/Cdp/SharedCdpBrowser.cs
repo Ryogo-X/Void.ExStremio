@@ -27,6 +27,7 @@ namespace Void.EXStremio.Web.Providers.Cdp {
         Process? proc;
         ClientWebSocket? ws;
         int msgId;
+        int deadFlag;
         Timer? idleTimer;
         int openPages;
 
@@ -85,9 +86,16 @@ namespace Void.EXStremio.Web.Providers.Cdp {
                 Interlocked.Increment(ref openPages);
                 CancelIdleShutdown();
 
-                await page.SendAsync("Network.enable");
-                await page.SendAsync("Runtime.enable");
-                await page.SendAsync("Page.enable");
+                try {
+                    await page.SendAsync("Network.enable");
+                    await page.SendAsync("Runtime.enable");
+                    await page.SendAsync("Page.enable");
+                } catch {
+                    // the page never reaches a caller - release it so the idle shutdown
+                    // counter stays truthful (PageReleased unregisters + decrements)
+                    await page.DisposeAsync();
+                    throw;
+                }
 
                 logger.LogDebug("[CDP] acquired page {TargetId} (browser pid {Pid})", targetId, ProcessId);
                 return page;
@@ -98,15 +106,19 @@ namespace Void.EXStremio.Web.Providers.Cdp {
 
         // launches the process + connects the browser websocket when none is alive
         async Task EnsureLaunchedAsync(CancellationToken cancellationToken) {
-            if (proc != null && !proc.HasExited) { return; }
+            if (proc != null && !proc.HasExited && Volatile.Read(ref deadFlag) == 0) { return; }
 
             var edgePath = ResolveEdgePath()!;
             var profileDir = ResolveProfileDir();
+            // the persistent profile survives hard kills - drop the stale port file so the
+            // connect loop can't read a port the dead browser (or another process) had bound
+            try { File.Delete(Path.Combine(profileDir, "DevToolsActivePort")); } catch { }
             // port 0 lets the browser pick a free port itself (reported via DevToolsActivePort)
             var psi = new ProcessStartInfo(edgePath, $"--headless=new --remote-debugging-port=0 --remote-allow-origins=* --user-data-dir={profileDir} --no-first-run --no-default-browser-check --disable-extensions --disable-gpu --no-proxy-server --no-sandbox --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size=1280,720 about:blank") {
                 UseShellExecute = false
             };
             proc = Process.Start(psi)!;
+            Interlocked.Exchange(ref deadFlag, 0);
             logger.LogInformation("[CDP] launched shared browser (pid {Pid}, profile {Profile})", proc.Id, profileDir);
 
             try {
@@ -139,15 +151,18 @@ namespace Void.EXStremio.Web.Providers.Cdp {
         }
 
         internal async Task<JsonDocument> SendAsync(string? sessionId, string method, object? @params = null) {
+            var socket = ws;
+            if (socket == null) { throw new InvalidOperationException("The shared browser is not connected."); }
+
             var id = Interlocked.Increment(ref msgId);
             var tcs = new TaskCompletionSource<JsonDocument>();
             outputs[id] = tcs;
-            var obj = new Dictionary<string, object> { ["id"] = id, ["method"] = method };
-            if (@params != null) { obj["params"] = @params; }
-            if (sessionId != null) { obj["sessionId"] = sessionId; }
-            _ = ws!.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj))), WebSocketMessageType.Text, true, CancellationToken.None);
-
             try {
+                var obj = new Dictionary<string, object> { ["id"] = id, ["method"] = method };
+                if (@params != null) { obj["params"] = @params; }
+                if (sessionId != null) { obj["sessionId"] = sessionId; }
+                _ = socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj))), WebSocketMessageType.Text, true, CancellationToken.None);
+
                 return await tcs.Task.WaitAsync(ResponseTimeout);
             } finally {
                 outputs.TryRemove(id, out _);
@@ -189,18 +204,44 @@ namespace Void.EXStremio.Web.Providers.Cdp {
             MarkDead();
         }
 
-        // kills the process and forgets the connection; the next acquire respawns
+        // kills the process and forgets the connection; the next acquire respawns. The close
+        // goes through cdp first so the profile (cookie jar) is flushed to disk - a hard kill
+        // loses uncommitted cookie writes.
         void MarkDead() {
             logger.LogDebug("[CDP] browser dead (pid {Pid}) - next acquire respawns", ProcessId);
-            _ = KillProcessAsync();
-            ws = null;
+            // the dying generation is captured out first: an acquire interleaving during the
+            // flush grace window launches a replacement that this teardown must not kill
+            var dying = Interlocked.Exchange(ref proc, null);
+            var dyingWs = Interlocked.Exchange(ref ws, null);
+            Interlocked.Exchange(ref deadFlag, 1);
+            _ = ShutdownAsync(dying, dyingWs);
         }
 
+        async Task ShutdownAsync(Process? dying, ClientWebSocket? dyingWs) {
+            try {
+                if (dyingWs != null && dyingWs.State == WebSocketState.Open) {
+                    var id = Interlocked.Increment(ref msgId);
+                    var obj = new Dictionary<string, object> { ["id"] = id, ["method"] = "Browser.close" };
+                    _ = dyingWs.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj))), WebSocketMessageType.Text, true, CancellationToken.None);
+                    // give the browser a moment to flush the profile and exit on its own
+                    await Task.Delay(1500);
+                }
+            } catch { }
+            try { if (dying != null && !dying.HasExited) { dying.Kill(true); } } catch { }
+            try { dyingWs?.Dispose(); } catch { }
+        }
+
+        // the socket is exchanged out first so an acquire interleaving here can't have its
+        // freshly connected socket nulled by this teardown
         async Task KillProcessAsync() {
             var p = Interlocked.Exchange(ref proc, null);
+            var dyingWs = Interlocked.Exchange(ref ws, null);
             try { if (p != null && !p.HasExited) { p.Kill(true); } } catch { }
-            try { ws?.Dispose(); } catch { }
+            try { dyingWs?.Dispose(); } catch { }
         }
+
+        // test hook: simulate a crash
+        internal void KillProcess() => MarkDead();
 
         // called by a page on dispose: with no pages open the idle shutdown timer starts
         internal void PageReleased(CdpPage page) {

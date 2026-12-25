@@ -27,21 +27,22 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
             var playerHost = new Uri(playerUrl).Host;
             var client = new AllohaCdpClient(page, playerHost);
 
-            await page.SendAsync("Network.setExtraHTTPHeaders", new {
-                headers = new {
-                    Authorization = $"Bearer {bearer}",
-                    Referer = "https://alloha.tv/",
-                    // the borth middleware 404s /bnsi requests whose Origin doesn't match the
-                    // player host; same-origin XHRs from the player page carry no Origin header,
-                    // so set it explicitly
-                    Origin = $"https://{playerHost}"
-                }
-            });
+            try {
+                await page.SendAsync("Network.setExtraHTTPHeaders", new {
+                    headers = new {
+                        Authorization = $"Bearer {bearer}",
+                        Referer = "https://alloha.tv/",
+                        // the borth middleware 404s /bnsi requests whose Origin doesn't match the
+                        // player host; same-origin XHRs from the player page carry no Origin header,
+                        // so set it explicitly
+                        Origin = $"https://{playerHost}"
+                    }
+                });
 
-            // capture the /bnsi XHR request inside the player iframe (the player's own response
-            // 404s - the page config blob it signs with is stale/wrong-host - so only the
-            // request is useful: its Borth header carries the per-host prefix)
-            const string hookScript = @"
+                // capture the /bnsi XHR request inside the player iframe (the player's own response
+                // 404s - the page config blob it signs with is stale/wrong-host - so only the
+                // request is useful: its Borth header carries the per-host prefix)
+                const string hookScript = @"
 (function(){
   try {
     window.__bnsiReq = '';
@@ -60,21 +61,27 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
   } catch(e) {}
 })();
 ";
-            await page.AddScriptOnNewDocumentAsync(hookScript);
+                await page.AddScriptOnNewDocumentAsync(hookScript);
 
-            page.Event += (method, p) => {
-                try {
-                    if (method == "Runtime.executionContextCreated") {
-                        var ctx = p.GetProperty("context");
-                        client.contextIds.TryAdd(ctx.GetProperty("id").GetInt32(), 0);
-                    }
-                } catch { }
-            };
+                page.Event += (method, p) => {
+                    try {
+                        if (method == "Runtime.executionContextCreated") {
+                            var ctx = p.GetProperty("context");
+                            client.contextIds.TryAdd(ctx.GetProperty("id").GetInt32(), 0);
+                        }
+                    } catch { }
+                };
 
-            // the player must run inside an https iframe (top-level navigation is frame-guarded)
-            await page.NavigateAsync("about:blank", null, cancellationToken);
-            await Task.Delay(1000, cancellationToken);
-            await page.EvaluateAsync($"document.body.style.margin='0';document.body.style.background='#000';document.body.innerHTML='<iframe src=\"{playerUrl}\" style=\"width:1280px;height:720px;border:0\"></iframe>';");
+                // the player must run inside an https iframe (top-level navigation is frame-guarded)
+                await page.NavigateAsync("about:blank", null, cancellationToken);
+                await Task.Delay(1000, cancellationToken);
+                await page.EvaluateAsync($"document.body.style.margin='0';document.body.style.background='#000';document.body.innerHTML='<iframe src=\"{playerUrl}\" style=\"width:1280px;height:720px;border:0\"></iframe>';");
+            } catch {
+                // the client never reaches its caller - release the tab so the shared
+                // browser's idle-shutdown counter stays truthful
+                await page.DisposeAsync();
+                throw;
+            }
 
             return client;
         }
