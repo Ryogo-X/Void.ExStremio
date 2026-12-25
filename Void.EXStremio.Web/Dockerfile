@@ -18,10 +18,11 @@ RUN ARCH="${TARGETARCH:-amd64}"; [ "$ARCH" = "amd64" ] && ARCH=x64; \
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 # chromium powers the alloha CDP fallback (AllohaCdpClient.FindEdge looks for
-# /usr/bin/google-chrome-stable); the .deb arch matches dpkg's output
+# /usr/bin/google-chrome-stable); the .deb arch matches dpkg's output.
+# curl powers the cdnmovies fetch (its cloudflare waf blocks the .net clienthello)
 RUN ARCH=$(dpkg --print-architecture); \
     apt-get update; \
-    apt-get install -y --no-install-recommends wget ca-certificates; \
+    apt-get install -y --no-install-recommends wget ca-certificates curl; \
     wget -q -O /tmp/chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_${ARCH}.deb"; \
     apt-get install -y --no-install-recommends /tmp/chrome.deb; \
     rm -f /tmp/chrome.deb; \
