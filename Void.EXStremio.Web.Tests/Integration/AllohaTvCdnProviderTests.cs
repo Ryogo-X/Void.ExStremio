@@ -2,6 +2,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Utility;
 
@@ -24,7 +25,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             if (string.IsNullOrWhiteSpace(key)) {
                 throw new InvalidOperationException("Environment variable ALLOHA_API_KEY is not set - required to run Alloha integration tests.");
             }
-            return new AllohaTvCdnProvider(httpClientFactory, cache, new AllohaTvConfig(key), NullLogger<AllohaTvCdnProvider>.Instance);
+            return new AllohaTvCdnProvider(httpClientFactory, cache, new AllohaTvConfig(key), new SharedCdpBrowser(NullLogger<SharedCdpBrowser>.Instance), NullLogger<AllohaTvCdnProvider>.Instance);
         }
 
         [RequiresEnvFact("ALLOHA_API_KEY")]

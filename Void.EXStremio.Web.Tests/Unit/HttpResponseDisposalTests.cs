@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Services;
@@ -62,7 +63,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
         public async Task Alloha_GetKinopoiskIdAsync_DisposesResponse() {
             var content = new TrackingStringContent("""{"data":{"id_kp":447301}}""", "application/json");
             var factory = new StubFactory(_ => Ok(content));
-            var provider = new AllohaTvCdnProvider(factory, new MemoryCache(new MemoryCacheOptions()), new AllohaTvConfig("key"), NullLogger<AllohaTvCdnProvider>.Instance);
+            var provider = new AllohaTvCdnProvider(factory, new MemoryCache(new MemoryCacheOptions()), new AllohaTvConfig("key"), new SharedCdpBrowser(NullLogger<SharedCdpBrowser>.Instance), NullLogger<AllohaTvCdnProvider>.Instance);
 
             var kpId = await provider.GetKinopoiskIdAsync("tt1375666");
 

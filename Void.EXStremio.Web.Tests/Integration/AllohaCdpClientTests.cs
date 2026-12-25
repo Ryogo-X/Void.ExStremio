@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
 
@@ -36,7 +37,8 @@ namespace Void.EXStremio.Web.Tests.Integration {
             var playerUrl = $"https://{TorsoHost}/?token_movie={search.Data.Token}&translation={translation.Id}&token={apiKey}";
 
             // part 1: the cdp pipeline - launch, attach, hook, capture the player's /bnsi xhr
-            await using var client = (await AllohaCdpClient.LaunchAsync(playerUrl, ApBugAllBearer, NullLogger.Instance))!;
+            await using var browser = new SharedCdpBrowser(NullLogger<SharedCdpBrowser>.Instance);
+            await using var client = (await AllohaCdpClient.LaunchAsync(browser, playerUrl, ApBugAllBearer))!;
             Assert.NotNull(client);
 
             string reqLine = "";

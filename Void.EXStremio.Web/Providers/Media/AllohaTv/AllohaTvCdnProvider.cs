@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers.Cdp;
 using Void.EXStremio.Web.Providers.Media.AllohaTv.Models;
 using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
@@ -50,14 +51,16 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
 
         readonly AllohaTvConfig config;
         readonly ILogger<AllohaTvCdnProvider> logger;
+        readonly SharedCdpBrowser cdpBrowser;
 
         public override string ServiceName {
             get { return "AllohaTv"; }
         }
 
-        public AllohaTvCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, AllohaTvConfig config, ILogger<AllohaTvCdnProvider> logger) : base(httpClientFactory, cache) {
+        public AllohaTvCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, AllohaTvConfig config, SharedCdpBrowser cdpBrowser, ILogger<AllohaTvCdnProvider> logger) : base(httpClientFactory, cache) {
             this.config = config;
             this.logger = logger;
+            this.cdpBrowser = cdpBrowser;
 
             CACHE_KEY_API_SEARCH = $"{ServiceName}:API:SEARCH:KP:[id]";
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[translation]:[se]";
@@ -169,7 +172,7 @@ namespace Void.EXStremio.Web.Providers.Media.AllohaTv {
                 // so only the request is useful: its Borth header carries the per-host prefix for
                 // hosts we don't know - replay the request programmatically with a fresh
                 // viewporti blob and that prefix
-                await using var cdp = await AllohaCdpClient.LaunchAsync(playerUrl, ApBugAllBearer, logger, cancellationToken);
+                await using var cdp = await AllohaCdpClient.LaunchAsync(cdpBrowser, playerUrl, ApBugAllBearer, cancellationToken);
                 if (cdp == null) { return []; }
 
                 var reqLine = "";
