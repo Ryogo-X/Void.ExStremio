@@ -49,7 +49,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
                 new StubFactory(),
                 new IdResolver(serviceProvider, cache, circuitBreaker, serviceProvider.GetRequiredService<ILogger<IdResolver>>()),
                 new MetaEnricher(serviceProvider, cache, circuitBreaker, serviceProvider.GetRequiredService<ILogger<MetaEnricher>>()),
-                new StreamAggregator(serviceProvider, circuitBreaker, serviceProvider.GetRequiredService<ILogger<StreamAggregator>>()),
+                new StreamAggregator(serviceProvider, circuitBreaker, cache, serviceProvider.GetRequiredService<ILogger<StreamAggregator>>()),
                 new PlaylistRewriter(new StubFactory(), serviceProvider),
                 serviceProvider.GetRequiredService<ILogger<StreamController>>());
 

@@ -1,5 +1,8 @@
+using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Web.Services {
     // Resolves alternate ids (kinopoisk, provider-specific custom ids) for a source id
@@ -57,6 +60,35 @@ namespace Void.EXStremio.Web.Services {
             }
 
             return string.IsNullOrWhiteSpace(kpId) ? null : kpId;
+        }
+
+        // catalog addons (e.g. the tmdb elfhosted one) address series/movies by "tmdb:<id>";
+        // the media providers only speak imdb/kp, so map tmdb ids back to imdb via tmdb
+        public async Task<string?> GetImdbIdFromTmdbAsync(string tmdbId, string type, CancellationToken cancellationToken = default) {
+            var ckMapping = "MAPPINGS:TMDB:[id]".Replace("[id]", tmdbId);
+            string? imdbId = null;
+            if (!cache.TryGetValue<string>(ckMapping, out imdbId)) {
+                try {
+                    var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
+                    var tmdbConfig = serviceProvider.GetRequiredService<TmdbConfig>();
+                    var apiType = type == "movie" ? "movie" : "tv";
+                    var client = httpClientFactory.CreateClient();
+                    var json = await client.GetStringAsync($"https://api.themoviedb.org/3/{apiType}/{tmdbId}/external_ids?api_key={tmdbConfig.ApiKey}", cancellationToken);
+                    imdbId = JsonDocument.Parse(json).RootElement.GetProperty("imdb_id").GetString();
+                } catch (Exception ex) {
+                    logger.LogDebug("Tmdb imdb-id lookup failed for tmdb {Id}: {Message}", tmdbId, ex.Message);
+                    imdbId = null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(imdbId)) {
+                    cache.Set(ckMapping, imdbId, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Id });
+                } else {
+                    // negative cache - avoid hammering tmdb on unknown ids
+                    cache.Set(ckMapping, string.Empty, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
+                }
+            }
+
+            return string.IsNullOrWhiteSpace(imdbId) ? null : imdbId;
         }
     }
 }

@@ -16,7 +16,7 @@ namespace Void.EXStremio.Web.Providers.Media.LordFilm {
     // on *.interkh.com and bind their segments to the ip that fetched the master, so the
     // urls go through /stream/proxy like veoveo's. The site answers behind a get_jhash js
     // challenge - LordFilmSession solves it and keeps the mirror cookies.
-    class LordFilmCdnProvider : MediaProviderBase, IMediaProvider {
+    class LordFilmCdnProvider : MediaProviderBase, IProxifiedMediaProvider {
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
@@ -467,5 +467,24 @@ namespace Void.EXStremio.Web.Providers.Media.LordFilm {
             // unreachable - CanGetMedia is false: lordfilm streams are fetched via /stream/proxy
             throw new NotSupportedException("LordFilmCdnProvider does not serve play links; its streams go through /stream/proxy.");
         }
+
+        #region IProxifiedMediaProvider
+        // the interkh cdn hosts rotate (hye1eaipby4w / fzbvbmcbajbbbb / x-bc...) - match the zone
+        public bool CanHandleUri(string uri) {
+            return Uri.TryCreate(uri, UriKind.Absolute, out var parsed)
+                && parsed.Host.EndsWith(".interkh.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string ToAbsoluteUri(string baseUri, string relativeUri) {
+            return new Uri(new Uri(baseUri), relativeUri).ToString();
+        }
+
+        // the master repeats every audio rendition once per mirror group (audio0 /
+        // failover-audio-0) and repeats each variant per mirror - collapse to the first
+        // group and the first variant per resolution so players don't flatten duplicates
+        public string? PostProcessPlaylist(string playlist) {
+            return PlaylistRewriter.CollapseDuplicateAudioGroups(playlist);
+        }
+        #endregion
     }
 }

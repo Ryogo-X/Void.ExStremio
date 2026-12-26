@@ -135,6 +135,16 @@ namespace Void.EXStremio.Web.Providers.Media {
                     if (string.IsNullOrWhiteSpace(filepath)) { continue; }
                     streams.Add(BuildStream(filepath, episodeTitle, variant, ResolveQuality(variant)));
                 }
+
+                // several rips of one episode would otherwise share the generic "[VeoVeo]" name and
+                // look like duplicates in the stream list - suffix collisions until every name is unique
+                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var stream in streams) {
+                    var baseName = stream.Name ?? ServiceName;
+                    var name = baseName;
+                    for (int n = 2; !usedNames.Add(name); n++) { name = $"{baseName} #{n}"; }
+                    stream.Name = name;
+                }
             } else {
                 // !useVariants implies a non-blank master url
                 streams.Add(BuildStream(masterUrl!, episodeTitle, null, 0));
@@ -150,10 +160,13 @@ namespace Void.EXStremio.Web.Providers.Media {
         }
 
         MediaStream BuildStream(string url, string? episodeTitle, EpisodeVariant? variant, int quality) {
+            // when the quality does not resolve, fall back to the variant's rip tag so multiple
+            // rips of one episode are not all labelled just "[VeoVeo]"
+            var label = quality > 0 ? $"{quality}p" : VariantLabel(variant);
             var stream = new MediaStream() {
                 ProviderName = ServiceName,
                 CdnName = ServiceName.ToLowerInvariant(),
-                Name = quality > 0 ? $"[{ServiceName}]\n[{quality}p]" : $"[{ServiceName}]",
+                Name = string.IsNullOrEmpty(label) ? $"[{ServiceName}]" : $"[{ServiceName}]\n[{label}]",
                 Title = episodeTitle,
                 Quality = quality,
                 Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url))
@@ -165,6 +178,16 @@ namespace Void.EXStremio.Web.Providers.Media {
             }
 
             return stream;
+        }
+
+        // short distinguishing label for a variant whose quality did not resolve: the rip tag taken
+        // from the first comma-separated token of the variant title ("DEFAULT" carries no info)
+        static string VariantLabel(EpisodeVariant? variant) {
+            var title = variant?.Title?.Trim();
+            if (string.IsNullOrWhiteSpace(title) || title.Equals("DEFAULT", StringComparison.OrdinalIgnoreCase)) { return ""; }
+
+            var token = title.Split(',')[0].Trim();
+            return token.Length is > 0 and <= 32 ? token : "";
         }
 
         // streamQuality carries rip-source tags (WEB_DL, BDRIP, ...), not pixels; map them to the
@@ -207,6 +230,12 @@ namespace Void.EXStremio.Web.Providers.Media {
             newUri += relativeUri;
 
             return newUri;
+        }
+
+        // the aggregated master repeats the same audio rendition set once per video quality
+        // (audio1080 / audio720 / audio480 with identical track names) - see PlaylistRewriter
+        public string? PostProcessPlaylist(string playlist) {
+            return PlaylistRewriter.CollapseDuplicateAudioGroups(playlist);
         }
         #endregion
 

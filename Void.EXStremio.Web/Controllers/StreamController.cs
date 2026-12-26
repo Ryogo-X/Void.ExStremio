@@ -27,22 +27,47 @@ namespace Void.EXStremio.Web.Controllers {
             this.logger = logger;
         }
 
+        // catalog ids drift: some titles are listed under an imdb id that cinemeta/tmdb meta
+        // no longer know (the meta lookups come back empty and every provider then skips the
+        // title). the aliases keep those titles resolvable under their canonical id.
+        static readonly Dictionary<string, string> IdAliases = new(StringComparer.OrdinalIgnoreCase) {
+            ["tt28663280"] = "tt22248376" // frieren - cinemeta meta is empty for the old id
+        };
+
         // GET /stream/movie/tt0032138
         [HttpGet("/stream/{type}/{sourceId}")]
         public async Task<JsonResult> GetAsync(string type, string sourceId, CancellationToken cancellationToken) {
             var parts = sourceId.Replace(".json", "").Split(':');
 
-            var id = parts[0];
+            // tmdb catalog addons address ids as "tmdb:<num>" (optionally ":season:episode");
+            // the media providers only speak imdb/kp, so map them back to the imdb id first
+            string id;
             int? season = null;
             int? episode = null;
-            if (parts.Length > 2 && int.TryParse(parts[1], out var seasonNumber) && int.TryParse(parts[2], out var episodeNumber)) {
-                season = seasonNumber;
-                episode = episodeNumber;
+            if (parts.Length >= 2 && parts[0].Equals("tmdb", StringComparison.OrdinalIgnoreCase)) {
+                id = "tmdb:" + parts[1];
+                if (parts.Length >= 4 && int.TryParse(parts[2], out var tmdbSeason) && int.TryParse(parts[3], out var tmdbEpisode)) {
+                    season = tmdbSeason;
+                    episode = tmdbEpisode;
+                }
+            } else {
+                id = parts[0];
+                if (parts.Length > 2 && int.TryParse(parts[1], out var seasonNumber) && int.TryParse(parts[2], out var episodeNumber)) {
+                    season = seasonNumber;
+                    episode = episodeNumber;
+                }
+            }
+
+            if (id.StartsWith("tmdb:")) {
+                var imdbId = await idResolver.GetImdbIdFromTmdbAsync(id.Substring("tmdb:".Length), type, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(imdbId)) { id = imdbId; }
             }
 
             var ids = new List<string> { id };
             ExtendedMeta? meta = null;
             if (id.StartsWith("tt")) {
+                if (IdAliases.TryGetValue(id, out var alias) && !ids.Contains(alias)) { ids.Add(alias); }
+
                 var kpId = await idResolver.GetKinopoiskIdAsync(id, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(kpId)) { ids.Add(kpId); }
 
@@ -72,7 +97,15 @@ namespace Void.EXStremio.Web.Controllers {
 
             var rangeHeader = ParseRangeHeader(Request);
 
-            var media = await mediaProvider.GetMedia(mediaLink, rangeHeader, cancellationToken);
+            IMediaSource media;
+            try {
+                media = await mediaProvider.GetMedia(mediaLink, rangeHeader, cancellationToken);
+            } catch (HttpRequestException ex) {
+                // a dead/expired upstream (403/503/dns) is the cdn's failure, not ours - surface
+                // it as 502 so the player can move on instead of an unhandled 500
+                logger.LogWarning("Upstream fetch failed for {Uri}: {Message}", mediaLink.SourceUri, ex.Message);
+                return StatusCode(StatusCodes.Status502BadGateway);
+            }
 
             FileResult file;
             if (media is StreamMediaSource streamMedia) {
@@ -109,6 +142,17 @@ namespace Void.EXStremio.Web.Controllers {
                 return BadRequest("Invalid encoded url.");
             }
 
+            try {
+                return await ProxyCoreAsync(uriString, cancellationToken);
+            } catch (HttpRequestException ex) {
+                // dead cdn hosts (nxdomain) / expired tokens are upstream failures - a clean
+                // 502 beats an unhandled 500 for the player
+                logger.LogWarning("Proxy fetch failed for {Uri}: {Message}", uriString, ex.Message);
+                return StatusCode(StatusCodes.Status502BadGateway);
+            }
+        }
+
+        async Task<IActionResult> ProxyCoreAsync(string uriString, CancellationToken cancellationToken) {
             if (await playlistRewriter.IsPlaylistAsync(uriString, cancellationToken)) {
                 var (content, contentType, statusCode) = await playlistRewriter.FetchRewrittenAsync(Request, uriString, cancellationToken);
                 // forward the upstream status (404/500 etc.) instead of masking failures as 200
@@ -116,10 +160,10 @@ namespace Void.EXStremio.Web.Controllers {
                 return new FileContentResult(content, contentType);
             }
 
-            RangeHeaderValue? rangeHeader = null;
-            if (uriString.EndsWith(".mp4")) {
-                rangeHeader = ParseRangeHeader(Request);
-            }
+            // progressive mp4s served behind the proxy (veoveo's single-file streams, whose urls
+            // end in a query string rather than .mp4) need range forwarding too, otherwise the
+            // player cannot seek; playlists/segments ignore the header upstream anyway
+            var rangeHeader = ParseRangeHeader(Request);
 
             var client = httpClientFactory.CreateClient("proxy");
             var message = new HttpRequestMessage(HttpMethod.Get, uriString);

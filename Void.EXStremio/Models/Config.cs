@@ -2,7 +2,6 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using Void.EXStremio.Web.Providers.Media.AllohaTv;
 using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Models {
@@ -23,7 +22,6 @@ namespace Void.EXStremio.Models {
         public bool CloseWithStremio { get; set; }
 
         public string? TmdbApiKey { get; set; }
-        public string? AllohaTvApiKey { get; set; }
 
         public static Config? Load() {
             if (!File.Exists(path)) { return null; }
@@ -44,7 +42,6 @@ namespace Void.EXStremio.Models {
 
         public void InitializeEnvironmentVariables() {
             Environment.SetEnvironmentVariable(TmdbConfig.CONFIG_API_KEY, TmdbApiKey);
-            Environment.SetEnvironmentVariable(AllohaTvConfig.CONFIG_API_KEY, AllohaTvApiKey);
         }
     }
 }

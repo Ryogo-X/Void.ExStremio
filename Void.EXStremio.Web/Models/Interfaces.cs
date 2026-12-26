@@ -36,5 +36,9 @@ namespace Void.EXStremio.Web.Models {
     interface IProxifiedMediaProvider : IMediaProvider {
         bool CanHandleUri(string uri);
         string ToAbsoluteUri(string baseUri, string relativeUri);
+        // provider-specific post-processing of a proxied playlist, applied after the variant/segment
+        // uris have been rewritten; null leaves the playlist untouched. veoveo and lordfilm use it
+        // to collapse their per-quality/per-mirror duplicate audio groups and add LANGUAGE attributes
+        string? PostProcessPlaylist(string playlist) => null;
     }
 }

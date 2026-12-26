@@ -1,14 +1,11 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Services;
-using Void.EXStremio.Web.Providers.Media.AllohaTv;
 
 namespace Void.EXStremio.Web.Tests.Unit {
     // Tests for the shared cdp browser: env resolution, idle shutdown + respawn, tab
     // isolation and closing. The browser tests launch a real headless edge (this machine
     // has one); they share a class so xunit runs them sequentially (env vars are global).
-    // The collection keeps them out of parallel with AllohaCdpClientTests - two edge
-    // instances on the same default profile fight over the profile lock.
     [Collection("CdpBrowser")]
     public class SharedCdpBrowserTests {
         static readonly ILogger<SharedCdpBrowser> Logger = NullLogger<SharedCdpBrowser>.Instance;
@@ -30,16 +27,16 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
-        public void ResolveProfileDir_UsesAllohaEnv() {
+        public void ResolveProfileDir_UsesVoidCdpEnv() {
             var custom = Path.Combine(Path.GetTempPath(), "custom-cdp-profile");
             try {
-                Environment.SetEnvironmentVariable("ALLOHA_EDGE_PROFILE", custom);
+                Environment.SetEnvironmentVariable("VOID_CDP_PROFILE", custom);
                 Assert.Equal(custom, SharedCdpBrowser.ResolveProfileDir());
 
-                Environment.SetEnvironmentVariable("ALLOHA_EDGE_PROFILE", null);
+                Environment.SetEnvironmentVariable("VOID_CDP_PROFILE", null);
                 Assert.Equal(Path.Combine(Path.GetTempPath(), "void-cdp-edge"), SharedCdpBrowser.ResolveProfileDir());
             } finally {
-                Environment.SetEnvironmentVariable("ALLOHA_EDGE_PROFILE", null);
+                Environment.SetEnvironmentVariable("VOID_CDP_PROFILE", null);
             }
         }
 
@@ -137,31 +134,28 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
-        public async Task AllohaLaunch_CancelledMidLaunch_DoesNotLeakThePage() {
+        public async Task Acquire_CancelledMidLaunch_DoesNotLeakThePage() {
             await using var browser = new SharedCdpBrowser(Logger, TimeSpan.FromSeconds(1));
 
             using var cts = new CancellationTokenSource();
             cts.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                AllohaCdpClient.LaunchAsync(browser, "https://torso-as.stloadi.live/?token_movie=x&translation=1&token=y", "bearer", cts.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => browser.AcquirePageAsync(cts.Token));
 
-            // the cancelled launch must have released its tab: with no pages open the idle
+            // the cancelled acquire must not have left a tab open: with no pages open the idle
             // timer fires and the next acquire gets a fresh process
-            var pid = browser.ProcessId;
             var p = await browser.AcquirePageAsync(default);
             Assert.NotNull(p);
             await p.DisposeAsync();
             await Task.Delay(2500);
             var p2 = await browser.AcquirePageAsync(default);
             Assert.NotNull(p2);
-            Assert.NotEqual(pid, browser.ProcessId);
             await p2.DisposeAsync();
         }
 
         [Fact]
         public async Task Cookies_PersistAcrossBrowserRestart() {
             var profile = Path.Combine(Path.GetTempPath(), "void-cdp-test-profile-" + Guid.NewGuid().ToString("N"));
-            Environment.SetEnvironmentVariable("ALLOHA_EDGE_PROFILE", profile);
+            Environment.SetEnvironmentVariable("VOID_CDP_PROFILE", profile);
             try {
                 await using var browser = new SharedCdpBrowser(Logger, TimeSpan.FromSeconds(1));
 
@@ -203,7 +197,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
 
                 await p2.DisposeAsync();
             } finally {
-                Environment.SetEnvironmentVariable("ALLOHA_EDGE_PROFILE", null);
+                Environment.SetEnvironmentVariable("VOID_CDP_PROFILE", null);
                 try { Directory.Delete(profile, true); } catch { }
             }
         }

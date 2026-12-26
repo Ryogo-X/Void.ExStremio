@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Models;
@@ -38,7 +39,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
                 services.AddSingleton<IMediaProvider>(provider);
             }
             var serviceProvider = services.BuildServiceProvider();
-            return new StreamAggregator(serviceProvider, new ProviderCircuitBreaker(), NullLogger<StreamAggregator>.Instance);
+            return new StreamAggregator(serviceProvider, new ProviderCircuitBreaker(), new MemoryCache(new MemoryCacheOptions()), NullLogger<StreamAggregator>.Instance);
         }
 
         static HttpRequest Request(string host) {
@@ -97,6 +98,38 @@ namespace Void.EXStremio.Web.Tests.Unit {
             Assert.Equal("Inception", stream.Title);
             Assert.Equal(1080, stream.Quality);
             Assert.Equal("exstremio | fake | 1080 | ", stream.BehaviorHints!.BingeGroup);
+        }
+
+        [Fact]
+        public async Task GetStreams_DropsStreamsWithUnresolvableHosts() {
+            // dead cdn hosts (nxdomain) must not occupy the auto-played first slot
+            var deadDirect = new MediaStream() {
+                CdnName = "deaddirect",
+                ProviderName = "DeadDirect",
+                Name = "[Dead]\n[1080p]",
+                Quality = 1080,
+                Url = "https://nxhost.invalid/a.mp4"
+            };
+            var deadProxied = new MediaStream() {
+                CdnName = "deadproxied",
+                ProviderName = "DeadProxied",
+                Name = "[DeadProxy]\n[1080p]",
+                Quality = 1080,
+                Url = "/stream/proxy/" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("https://nxhost.invalid/b.mp4"))
+            };
+            var alive = new MediaStream() {
+                CdnName = "alive",
+                ProviderName = "Alive",
+                Name = "[Alive]\n[1080p]",
+                Quality = 1080,
+                Url = "http://localhost/b.mp4"
+            };
+            var aggregator = CreateAggregator(new StubMediaProvider([deadDirect, deadProxied, alive]));
+
+            var streams = await aggregator.GetStreamsAsync(Request("localhost"), ["tt1375666"], null, null, null);
+
+            var stream = Assert.Single(streams);
+            Assert.Equal("alive", stream.CdnName);
         }
     }
 }

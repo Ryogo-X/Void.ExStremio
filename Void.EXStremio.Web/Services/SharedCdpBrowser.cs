@@ -41,7 +41,7 @@ namespace Void.EXStremio.Web.Services {
 
         // edge binary: generic override first, then the per-provider ones, then the candidates
         internal static string? ResolveEdgePath() {
-            foreach (var env in new[] { "VOID_CDP_EDGE_PATH", "ZETFLIX_EDGE_PATH", "ALLOHA_EDGE_PATH" }) {
+            foreach (var env in new[] { "VOID_CDP_EDGE_PATH", "ZETFLIX_EDGE_PATH" }) {
                 var value = Environment.GetEnvironmentVariable(env);
                 if (!string.IsNullOrWhiteSpace(value) && File.Exists(value)) { return value; }
             }
@@ -59,10 +59,10 @@ namespace Void.EXStremio.Web.Services {
             return candidates.FirstOrDefault(File.Exists);
         }
 
-        // persistent profile: ALLOHA_EDGE_PROFILE keeps its old meaning, otherwise a fixed
-        // temp dir - never deleted, so cookies survive browser restarts
+        // persistent profile: VOID_CDP_PROFILE overrides it, otherwise a fixed temp dir -
+        // never deleted, so cookies survive browser restarts
         internal static string ResolveProfileDir() {
-            var env = Environment.GetEnvironmentVariable("ALLOHA_EDGE_PROFILE");
+            var env = Environment.GetEnvironmentVariable("VOID_CDP_PROFILE");
             return !string.IsNullOrWhiteSpace(env) ? env : Path.Combine(Path.GetTempPath(), "void-cdp-edge");
         }
 

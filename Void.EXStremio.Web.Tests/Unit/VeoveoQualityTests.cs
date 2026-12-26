@@ -83,5 +83,79 @@ namespace Void.EXStremio.Web.Tests.Unit {
             Assert.StartsWith(prefix, url);
             return Encoding.UTF8.GetString(Convert.FromBase64String(url!.Substring(prefix.Length)));
         }
+
+        [Fact]
+        public void PostProcessPlaylist_CollapsesDuplicateAudioGroupsAndAddsLanguage() {
+            var provider = CreateProvider("[]");
+            var playlist = """
+                #EXTM3U
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio1080",NAME="01. Dubbing (RUS)",DEFAULT=YES,URI="http://h/a1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio1080",NAME="10. Original (ENG)",DEFAULT=NO,URI="http://h/a10.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio720",NAME="01. Dubbing (RUS)",DEFAULT=YES,URI="http://h/b1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio720",NAME="10. Original (ENG)",DEFAULT=NO,URI="http://h/b10.m3u8"
+                #EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="audio1080"
+                v1080.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="audio720"
+                v720.m3u8
+                """;
+
+            var result = provider.PostProcessPlaylist(playlist)!;
+            var lines = result.Split('\n');
+
+            // only the first group survives - one entry per track, not one per quality
+            var audio = lines.Where(l => l.Contains("TYPE=AUDIO")).ToArray();
+            Assert.Equal(2, audio.Length);
+            Assert.All(audio, l => Assert.Contains("GROUP-ID=\"audio1080\"", l));
+            // every variant points at the kept group
+            Assert.Equal(2, lines.Count(l => l.Contains("AUDIO=\"audio1080\"")));
+            Assert.DoesNotContain(lines, l => l.Contains("AUDIO=\"audio720\""));
+            // language parsed from the (RUS)/(ENG) suffix
+            Assert.Contains(audio, l => l.Contains("LANGUAGE=\"ru\""));
+            Assert.Contains(audio, l => l.Contains("LANGUAGE=\"en\""));
+        }
+
+        [Fact]
+        public void PostProcessPlaylist_CollapsesFailoverMirrorGroupsAndKeepsOneTrackPerLanguage() {
+            // lordfilm master: audio0 + failover-audio-0 mirror, rus0..rus4 of one dub + jpn5
+            var provider = CreateProvider("[]");
+            var playlist = """
+                #EXTM3U
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,LANGUAGE="ru",URI="http://h/a1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus1",LANGUAGE="ru",URI="http://h/a2.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus2",LANGUAGE="ru",URI="http://h/a3.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="jpn5",LANGUAGE="ja",URI="http://h/a6.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="rus0",DEFAULT=YES,LANGUAGE="ru",URI="http://h/b1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="jpn5",LANGUAGE="ja",URI="http://h/b6.m3u8"
+                #EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO="audio0"
+                v1.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO="failover-audio-0"
+                v1b.m3u8
+                """;
+
+            var result = provider.PostProcessPlaylist(playlist)!;
+            var lines = result.Split('\n');
+
+            // the mirror group is gone, one track per language, one variant per resolution
+            var audio = lines.Where(l => l.Contains("TYPE=AUDIO")).ToArray();
+            Assert.Equal(2, audio.Length);
+            Assert.Contains(audio, l => l.Contains("NAME=\"rus0\"") && l.Contains("LANGUAGE=\"ru\""));
+            Assert.Contains(audio, l => l.Contains("NAME=\"jpn5\""));
+            Assert.DoesNotContain(lines, l => l.Contains("failover-audio-0"));
+            Assert.Single(lines, l => l.Contains("EXT-X-STREAM-INF"));
+            Assert.Contains("v1.m3u8", lines);
+        }
+
+        [Fact]
+        public void PostProcessPlaylist_SingleAudioGroup_LeftUntouched() {
+            var provider = CreateProvider("[]");
+            var playlist = """
+                #EXTM3U
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Only (RUS)",URI="http://h/a.m3u8"
+                #EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="audio"
+                v.m3u8
+                """;
+
+            Assert.Null(provider.PostProcessPlaylist(playlist));
+        }
     }
 }

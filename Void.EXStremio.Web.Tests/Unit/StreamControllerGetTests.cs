@@ -50,7 +50,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
                 new StubFactory(),
                 new IdResolver(serviceProvider, cache, circuitBreaker, NullLogger<IdResolver>.Instance),
                 new MetaEnricher(serviceProvider, cache, circuitBreaker, NullLogger<MetaEnricher>.Instance),
-                new StreamAggregator(serviceProvider, circuitBreaker, NullLogger<StreamAggregator>.Instance),
+                new StreamAggregator(serviceProvider, circuitBreaker, cache, NullLogger<StreamAggregator>.Instance),
                 new PlaylistRewriter(new StubFactory(), serviceProvider),
                 NullLogger<StreamController>.Instance);
 

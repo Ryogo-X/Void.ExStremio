@@ -41,7 +41,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
                 httpClientFactory,
                 new IdResolver(serviceProvider, cache, circuitBreaker, serviceProvider.GetRequiredService<ILogger<IdResolver>>()),
                 new MetaEnricher(serviceProvider, cache, circuitBreaker, serviceProvider.GetRequiredService<ILogger<MetaEnricher>>()),
-                new StreamAggregator(serviceProvider, circuitBreaker, serviceProvider.GetRequiredService<ILogger<StreamAggregator>>()),
+                new StreamAggregator(serviceProvider, circuitBreaker, cache, serviceProvider.GetRequiredService<ILogger<StreamAggregator>>()),
                 new PlaylistRewriter(httpClientFactory, serviceProvider),
                 serviceProvider.GetRequiredService<ILogger<StreamController>>());
 

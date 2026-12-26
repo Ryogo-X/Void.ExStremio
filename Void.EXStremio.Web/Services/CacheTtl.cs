@@ -9,12 +9,14 @@ namespace Void.EXStremio.Web.Services {
         public static readonly TimeSpan Id = TimeSpan.FromHours(24);
         // enriched meta (cinemeta/tmdb/kinopoisk): changes rarely
         public static readonly TimeSpan Meta = TimeSpan.FromHours(12);
-        // alloha search responses
+        // provider search responses
         public static readonly TimeSpan Search = TimeSpan.FromHours(4);
-        // alloha edge-derived streams/playlists: tokens expire fast
+        // edge-derived streams/playlists: tokens expire fast
         public static readonly TimeSpan Edge = TimeSpan.FromMinutes(2);
         // provider stream urls whose cdn signatures expire within hours (kodik solodcdn)
         public static readonly TimeSpan Stream = TimeSpan.FromHours(1);
+        // cdn host liveness verdicts (dns probes): hosts die on a scale of weeks
+        public static readonly TimeSpan Host = TimeSpan.FromMinutes(30);
 
         // uniform entry weight; the cache's SizeLimit counts these
         public const long EntrySize = 1;

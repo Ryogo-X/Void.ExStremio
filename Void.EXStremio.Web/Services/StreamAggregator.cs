@@ -1,3 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Utility;
 
@@ -7,11 +11,13 @@ namespace Void.EXStremio.Web.Services {
     public class StreamAggregator {
         readonly IServiceProvider serviceProvider;
         readonly ProviderCircuitBreaker circuitBreaker;
+        readonly IMemoryCache cache;
         readonly ILogger<StreamAggregator> logger;
 
-        public StreamAggregator(IServiceProvider serviceProvider, ProviderCircuitBreaker circuitBreaker, ILogger<StreamAggregator> logger) {
+        public StreamAggregator(IServiceProvider serviceProvider, ProviderCircuitBreaker circuitBreaker, IMemoryCache cache, ILogger<StreamAggregator> logger) {
             this.serviceProvider = serviceProvider;
             this.circuitBreaker = circuitBreaker;
+            this.cache = cache;
             this.logger = logger;
         }
 
@@ -53,7 +59,71 @@ namespace Void.EXStremio.Web.Services {
                 }
             });
 
+            await FilterUnresolvableHostsAsync(streams, cancellationToken);
             return Finalize(request, streams);
+        }
+
+        // cdn hosts die (nxdomain) and a dead provider sorts first alphabetically, so the
+        // player auto-plays a dead url into a 502. drop streams whose underlying host does
+        // not resolve; the verdict is cached, costing one dns lookup per host per ttl.
+        async Task FilterUnresolvableHostsAsync(List<MediaStream> streams, CancellationToken cancellationToken) {
+            var hosts = new List<string>();
+            foreach (var stream in streams) {
+                var host = GetUnderlyingHost(stream.Url);
+                if (host != null && !hosts.Contains(host)) { hosts.Add(host); }
+            }
+            if (hosts.Count == 0) { return; }
+
+            var alive = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+            await Parallel.ForEachAsync(hosts, cancellationToken, async (host, token) => {
+                alive[host] = await IsHostAliveAsync(host, token);
+            });
+
+            for (var i = streams.Count - 1; i >= 0; i--) {
+                var host = GetUnderlyingHost(streams[i].Url);
+                if (host != null && !alive[host]) { streams.RemoveAt(i); }
+            }
+        }
+
+        // the host a stream url ultimately points at: absolute urls as-is, proxied urls
+        // (/stream/proxy/<b64>, /stream/play/<b64>) decoded back to their origin
+        static string? GetUnderlyingHost(string? url) {
+            if (string.IsNullOrEmpty(url)) { return null; }
+
+            var target = url;
+            foreach (var prefix in new[] { "/stream/proxy/", "/stream/play/" }) {
+                if (url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+                    try {
+                        var encoded = url.Substring(prefix.Length);
+                        var slash = encoded.IndexOf('?');
+                        if (slash >= 0) { encoded = encoded.Substring(0, slash); }
+                        target = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
+                    } catch (FormatException) {
+                        return null;
+                    }
+                    break;
+                }
+            }
+
+            return Uri.TryCreate(target, UriKind.Absolute, out var uri) ? uri.Host : null;
+        }
+
+        async Task<bool> IsHostAliveAsync(string host, CancellationToken cancellationToken) {
+            var ckHost = "HOST:[host]".Replace("[host]", host);
+            if (cache.TryGetValue<bool>(ckHost, out var cached)) { return cached; }
+
+            bool alive;
+            try {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                await Dns.GetHostAddressesAsync(host, timeout.Token);
+                alive = true;
+            } catch (Exception ex) when (ex is SocketException or OperationCanceledException) {
+                alive = false;
+            }
+
+            cache.Set(ckHost, alive, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Host });
+            return alive;
         }
 
         // request is only used to absolutize relative urls - tests with absolute urls pass null
