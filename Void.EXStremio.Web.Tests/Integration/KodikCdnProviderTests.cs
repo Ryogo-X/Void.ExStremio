@@ -50,7 +50,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             Assert.All(streams, s => {
                 Assert.Equal("Kodik", s.ProviderName);
                 Assert.Equal("kodik", s.CdnName);
-                Assert.True(s.Quality is 240 or 360 or 480 or 720, $"unexpected quality: {s.Quality}");
+                Assert.True(s.Quality is 240 or 360 or 480 or 720 or 1080, $"unexpected quality: {s.Quality}");
                 Assert.False(string.IsNullOrWhiteSpace(s.Translation));
 
                 var original = DecodeProxiedUrl(s.Url!);

@@ -78,9 +78,15 @@ namespace Void.EXStremio.Web.Providers.Media.Aniliberty {
 
             var title = item.Name ?? item.NameEnglish ?? release.Name?.Main;
             var streams = new List<MediaStream>();
-            AddStream(streams, title, item.Hls1080, 1080);
-            AddStream(streams, title, item.Hls720, 720);
-            AddStream(streams, title, item.Hls480, 480);
+            // one tier per dub - the release carries the same russian voice-over at every
+            // resolution, so only the highest one it actually has is exposed
+            if (!string.IsNullOrWhiteSpace(item.Hls1080)) {
+                AddStream(streams, title, item.Hls1080, 1080);
+            } else if (!string.IsNullOrWhiteSpace(item.Hls720)) {
+                AddStream(streams, title, item.Hls720, 720);
+            } else if (!string.IsNullOrWhiteSpace(item.Hls480)) {
+                AddStream(streams, title, item.Hls480, 480);
+            }
 
             if (streams.Count == 0) {
                 logger.LogWarning("AniLiberty: release {Alias} episode {Episode} has no hls links", release.Alias, episode);

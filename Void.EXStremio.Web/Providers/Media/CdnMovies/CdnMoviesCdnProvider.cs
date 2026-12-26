@@ -111,7 +111,9 @@ namespace Void.EXStremio.Web.Providers.Media.CdnMovies {
 
             if (results.Count == 0) { return []; }
 
-            var streamsArray = results.ToArray();
+            // one stream per translation - every file carries the same translation, so the
+            // highest quality across all of them is the only one exposed
+            var streamsArray = new[] { results.OrderByDescending(x => x.Quality).ThenBy(x => x.Url).First() };
             cache.Set(ckStreams, streamsArray, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Stream });
             return streamsArray;
         }
@@ -399,17 +401,20 @@ namespace Void.EXStremio.Web.Providers.Media.CdnMovies {
             // the file is a quality playlist: "[240p]<url>.mp4:hls:manifest[-v1-a2].m3u8,[360p]..."
             var playlistMatch = Regex.Matches(file.File!, "\\[(?<quality>[0-9]+)p\\](?<url>[^,]+)");
             if (playlistMatch.Count > 0) {
-                foreach (Match m in playlistMatch) {
-                    var quality = int.Parse(m.Groups["quality"].Value);
-                    var url = m.Groups["url"].Value;
-                    // the player directive suffix (:hls:manifest...) trails the real mp4 url
-                    var mp4Index = url.LastIndexOf(".mp4", StringComparison.OrdinalIgnoreCase);
-                    if (mp4Index >= 0) {
-                        url = url.Substring(0, mp4Index + 4);
-                    }
-
-                    streams.Add(BuildStream(url, title, translation, quality));
+                // one tier per file - the playlist is the same file at several resolutions,
+                // so only its highest quality is exposed
+                var best = playlistMatch
+                    .Select(m => (Quality: int.Parse(m.Groups["quality"].Value), Url: m.Groups["url"].Value))
+                    .OrderByDescending(x => x.Quality)
+                    .First();
+                var url = best.Url;
+                // the player directive suffix (:hls:manifest...) trails the real mp4 url
+                var mp4Index = url.LastIndexOf(".mp4", StringComparison.OrdinalIgnoreCase);
+                if (mp4Index >= 0) {
+                    url = url.Substring(0, mp4Index + 4);
                 }
+
+                streams.Add(BuildStream(url, title, translation, best.Quality));
             } else if (Uri.TryCreate(file.File!, UriKind.Absolute, out var parsed)) {
                 // plain url (no playlist) - a single unknown-quality stream
                 streams.Add(BuildStream(file.File!, title, translation, 0));

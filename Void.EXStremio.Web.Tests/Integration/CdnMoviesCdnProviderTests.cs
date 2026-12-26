@@ -42,20 +42,18 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
-        public async Task GetStreams_Movie_ByImdbId_ReturnsProxiedMp4Ladder() {
+        public async Task GetStreams_Movie_ByImdbId_ReturnsProxiedMp4AtHighestQuality() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("tt1375666"); // Inception
 
-            Assert.NotEmpty(streams);
-            Assert.All(streams, s => {
-                var original = DecodeStreamUrl(s.Url);
-                Assert.StartsWith("https://", original);
-                Assert.EndsWith(".mp4", original);
-                Assert.Equal("CdnMovies", s.ProviderName);
-            });
-            // the playlist carries the whole quality ladder
-            Assert.Contains(streams, s => s.Quality == 1080);
-            Assert.All(streams, s => Assert.True(s.Quality is 240 or 360 or 480 or 720 or 1080, $"unexpected quality: {s.Quality}"));
+            // one translation - only the highest quality tier of its playlist is exposed
+            Assert.Single(streams);
+            var s = streams[0];
+            var original = DecodeStreamUrl(s.Url);
+            Assert.StartsWith("https://", original);
+            Assert.EndsWith(".mp4", original);
+            Assert.Equal("CdnMovies", s.ProviderName);
+            Assert.Equal(1080, s.Quality);
         }
 
         [Fact]
@@ -68,17 +66,17 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
-        public async Task GetStreams_Series_Episode_ReturnsOneStreamPerQuality() {
+        public async Task GetStreams_Series_Episode_ReturnsOneStreamAtHighestQuality() {
             var provider = CreateProvider();
             var streams = await provider.GetStreams("tt0944947", season: 1, episode: 1); // Game of Thrones S1E1
 
-            Assert.NotEmpty(streams);
-            Assert.All(streams, s => {
-                var original = DecodeStreamUrl(s.Url);
-                Assert.Contains("/tvseries/", original);
-                Assert.EndsWith(".mp4", original);
-            });
-            Assert.Contains(streams, s => s.Quality == 1080);
+            // one translation - the highest quality across every file is the only stream
+            Assert.Single(streams);
+            var s = streams[0];
+            var original = DecodeStreamUrl(s.Url);
+            Assert.Contains("/tvseries/", original);
+            Assert.EndsWith(".mp4", original);
+            Assert.Equal(1080, s.Quality);
         }
     }
 }

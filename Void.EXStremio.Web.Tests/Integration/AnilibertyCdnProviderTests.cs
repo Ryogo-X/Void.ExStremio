@@ -51,21 +51,21 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
-        public async Task GetStreams_Series_ByEnglishTitle_ReturnsDirectHlsQualities() {
+        public async Task GetStreams_Series_ByEnglishTitle_ReturnsHighestQualityOnly() {
             var provider = CreateProvider();
             // Frieren: Beyond Journey's End - matched via the romaji alternative title
             var streams = await provider.GetStreams("tt28663280", season: 1, episode: 1,
                 meta: Meta("Frieren: Beyond Journey's End", 2023, "Sousou no Frieren"));
 
-            Assert.NotEmpty(streams);
-            Assert.All(streams, s => {
-                Assert.True(s.Quality is 480 or 720 or 1080, $"unexpected quality: {s.Quality}");
-                Assert.Equal("aniliberty", s.CdnName);
-                Assert.Equal("AniLiberty", s.ProviderName);
-                // direct cdn urls - no proxy wrapping
-                Assert.StartsWith("https://cache.libria.fun/", s.Url);
-                Assert.Contains(".m3u8", s.Url);
-            });
+            // one dub (RU) - only its highest resolution tier is exposed
+            Assert.Single(streams);
+            var s = streams[0];
+            Assert.True(s.Quality is 480 or 720 or 1080, $"unexpected quality: {s.Quality}");
+            Assert.Equal("aniliberty", s.CdnName);
+            Assert.Equal("AniLiberty", s.ProviderName);
+            // direct cdn urls - no proxy wrapping
+            Assert.StartsWith("https://cache.libria.fun/", s.Url);
+            Assert.Contains(".m3u8", s.Url);
         }
 
         [Fact]

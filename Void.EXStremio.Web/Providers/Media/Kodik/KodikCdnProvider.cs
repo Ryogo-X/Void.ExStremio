@@ -142,11 +142,11 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             var links = await GetFtorLinksAsync(playerBaseUri + endpoint, urlParams, vType, vHash, vId, cancellationToken);
             if (links == null || links.Count == 0) { return null; }
 
-            // highest quality key first; the key is a hint - the file behind it may be
-            // lower (the decrypted url carries the real quality)
+            // every key is scanned - the key is a hint and the file behind it may be lower
+            // (the decrypted url carries the real quality), so the highest real quality wins
             var bestUrl = (string?)null;
             var bestQuality = 0;
-            foreach (var key in links.Keys.OrderByDescending(x => int.TryParse(x, out var q) ? q : 0)) {
+            foreach (var key in links.Keys) {
                 foreach (var link in links[key]) {
                     var url = DecryptSrc(link.Src);
                     if (url == null) { continue; }
@@ -157,8 +157,6 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
                         bestUrl = url;
                     }
                 }
-
-                if (bestUrl != null) { break; }
             }
 
             if (bestUrl == null) { return null; }
