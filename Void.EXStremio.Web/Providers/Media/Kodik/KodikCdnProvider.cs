@@ -14,7 +14,9 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
     // The embed page carries the urlParams signing json, the vInfo type/hash/id and the
     // player script; the script's atob(...) reveals the /ftor endpoint, whose answer's
     // link srcs are caesar-shifted + base64-encoded solodcdn urls. The cdn serves
-    // without a referer, so the manifests go through /stream/proxy like lordfilm's.
+    // without a referer. Solodcdn hands out one muxed media playlist per dub, so the
+    // provider wraps it in a master that declares the dub studio as a named audio
+    // rendition - players would otherwise label the probed track with the bare language.
     // The api token is public (shipped in every embed); KODIK_API_KEY overrides it.
     class KodikCdnProvider : MediaProviderBase, IMediaProvider {
         const string imdbPrefix = "tt";
@@ -24,7 +26,7 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
         const string playerBaseUri = "https://kodikplayer.com";
 
         // token from the public embeds (private/inventory.md); env var overrides
-        const string defaultApiKey = "56a768d08f43091901c44b54fe970049";
+        internal const string defaultApiKey = "56a768d08f43091901c44b54fe970049";
 
         // voice dubs are preferred over subtitle tracks; at most this many dubs are served
         const int MaxDubs = 3;
@@ -56,7 +58,7 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
         }
 
         public bool CanGetMedia(MediaLink link) {
-            return false;
+            return link.SourceType == ServiceName.ToLowerInvariant();
         }
 
         public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default) {
@@ -162,6 +164,11 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             if (bestUrl == null) { return null; }
 
             var translation = dub.Translation?.Title;
+            // the studio travels in the quality field so GetMedia can name the audio track
+            var qualityField = bestQuality > 0 ? bestQuality.ToString() : "0";
+            if (!string.IsNullOrWhiteSpace(translation)) {
+                qualityField += "|" + Uri.EscapeDataString(translation.Trim());
+            }
             return new MediaStream() {
                 ProviderName = ServiceName,
                 CdnName = ServiceName.ToLowerInvariant(),
@@ -169,7 +176,7 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
                 Title = translation,
                 Translation = translation,
                 Quality = bestQuality,
-                Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(bestUrl))
+                Url = new MediaLink(new Uri(bestUrl), ServiceName, MediaFormatType.HLS, qualityField, MediaProxyType.Proxy).GetUri().ToString()
             };
         }
 
@@ -336,9 +343,47 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             return await response.Content.ReadAsStringAsync(cancellationToken);
         }
 
-        public Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default) {
-            // unreachable - CanGetMedia is false: kodik streams go through /stream/proxy
-            throw new NotSupportedException("KodikCdnProvider does not serve play links; its streams go through /stream/proxy.");
+        public async Task<IMediaSource> GetMedia(MediaLink link, RangeHeaderValue? range = null, CancellationToken cancellationToken = default) {
+            var parts = (link.Quality ?? "").Split('|');
+            var studio = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : "";
+            var bandwidth = int.TryParse(parts[0], out var q) && q > 0 ? q * 10000 : 1000000;
+
+            var client = GetHttpClient();
+            using var response = await client.GetAsync(link.SourceUri, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var playlist = await response.Content.ReadAsStringAsync(cancellationToken);
+
+            return new PlaylistMediaSource("application/vnd.apple.mpegurl",
+                Encoding.UTF8.GetBytes(BuildAudioTaggedMaster(playlist, link.SourceUri, studio, bandwidth)));
+        }
+
+        // solodcdn serves one muxed media playlist per dub - stremio labels its only audio
+        // track by probing it (the bare language, e.g. "Russian"). declare the dub studio as
+        // a named audio rendition in a master so the player shows the studio instead.
+        static string BuildAudioTaggedMaster(string playlist, Uri sourceUri, string studio, int bandwidth) {
+            var mediaUri = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(sourceUri.ToString()));
+            var name = string.IsNullOrWhiteSpace(studio) ? "Russian" : studio;
+
+            var sb = new StringBuilder();
+            sb.Append("#EXTM3U\n");
+            sb.Append($"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"kodik-audio\",NAME=\"{name}\",LANGUAGE=\"ru\",DEFAULT=YES,AUTOSELECT=YES\n");
+
+            if (playlist.Contains("#EXT-X-STREAM-INF")) {
+                // already a master - bind every variant to the studio track
+                foreach (var line in playlist.Replace("\r\n", "\n").Split('\n')) {
+                    if (line.StartsWith("#EXT-X-STREAM-INF")) {
+                        sb.AppendLine(line.Contains("AUDIO=") ? line : line + ",AUDIO=\"kodik-audio\"");
+                    } else if (!line.StartsWith("#EXTM3U")) {
+                        sb.AppendLine(line);
+                    }
+                }
+                return sb.ToString();
+            }
+
+            // media playlist - wrap it
+            sb.Append($"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AUDIO=\"kodik-audio\"\n");
+            sb.Append(mediaUri).Append('\n');
+            return sb.ToString();
         }
     }
 }

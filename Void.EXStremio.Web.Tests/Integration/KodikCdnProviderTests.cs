@@ -4,12 +4,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Kodik;
+using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Tests.Integration {
     // Integration tests: hit the live kodik api (kodik-api.com, public token) and the
     // player chain end to end: /search -> embed page -> player script -> /ftor ->
-    // caesar+base64-decoded solodcdn manifests. The cdn serves without a referer, so
-    // the streams are /stream/proxy-wrapped like lordfilm's.
+    // caesar+base64-decoded solodcdn manifests. The streams are /stream/play-wrapped so
+    // GetMedia can name the audio track after the dub studio.
     public class KodikCdnProviderTests {
         static readonly IHttpClientFactory httpClientFactory = CreateHttpClientFactory();
 
@@ -25,8 +26,9 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         static string DecodeProxiedUrl(string url) {
-            Assert.StartsWith("/stream/proxy/", url);
-            return Encoding.UTF8.GetString(Convert.FromBase64String(url["/stream/proxy/".Length..]));
+            Assert.StartsWith("/stream/play/", url);
+            var b64 = Uri.UnescapeDataString(url["/stream/play/".Length..].Split('?')[0]);
+            return Encoding.UTF8.GetString(Convert.FromBase64String(b64));
         }
 
         [Fact]
@@ -65,6 +67,29 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => Assert.Contains("solodcdn.com", DecodeProxiedUrl(s.Url!)));
+        }
+
+        [Fact]
+        public async Task GetMedia_NamesAudioTrackAfterDubStudio() {
+            var provider = CreateProvider();
+            var streams = await provider.GetStreams("tt0409591", season: 1, episode: 1);
+            Assert.NotEmpty(streams);
+            var s = streams[0];
+
+            // rebuild the play link the way the controller does
+            var url = (string)s.Url!;
+            var b64 = Uri.UnescapeDataString(url["/stream/play/".Length..].Split('?')[0]);
+            var sourceUri = new Uri(Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
+            var query = url.Split('?', 2)[1];
+            var quality = query.Split('&').First(x => x.StartsWith("quality="))["quality=".Length..];
+            var link = new MediaLink(sourceUri, "kodik", MediaFormatType.HLS, quality);
+
+            var media = await provider.GetMedia(link);
+            var playlist = Assert.IsType<PlaylistMediaSource>(media);
+            var text = Encoding.UTF8.GetString(playlist.Content);
+
+            Assert.Contains("#EXT-X-MEDIA:TYPE=AUDIO", text);
+            Assert.Contains($"NAME=\"{s.Translation}\"", text);
         }
 
         [Fact]

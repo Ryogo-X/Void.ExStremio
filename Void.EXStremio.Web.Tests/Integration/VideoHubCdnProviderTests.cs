@@ -99,8 +99,9 @@ namespace Void.EXStremio.Web.Tests.Integration {
         [Fact]
         public async Task GetStreams_TitleNotInCatalog_ReturnsEmpty() {
             var provider = CreateProvider();
-            // Breaking Bad - the catalog knows the title but carries no items for it
-            var streams = await provider.GetStreams("kp404900");
+            // an id the catalog doesn't carry - it answers a vkId-less placeholder item,
+            // which SelectItems filters out, leaving nothing to stream
+            var streams = await provider.GetStreams("tt9999999");
 
             Assert.Empty(streams);
         }

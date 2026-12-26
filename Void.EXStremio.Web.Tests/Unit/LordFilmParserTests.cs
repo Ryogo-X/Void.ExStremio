@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Providers.Media.LordFilm;
 using Void.EXStremio.Web.Providers.Media.LordFilm.Models;
 
@@ -116,6 +119,47 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var embed = await LordFilmCdnProvider.ParseEmbedAsync(html);
 
             Assert.Null(embed);
+        }
+
+        [Fact]
+        public void PostProcessPlaylist_KeepsAllSameLanguageRenditions() {
+            // lordfilm master: audio0 + failover-audio-0 mirror, rus0..rus4 distinct dubs + jpn5
+            var services = new ServiceCollection();
+            services.AddHttpClient();
+            var provider = new LordFilmCdnProvider(
+                services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>(),
+                new MemoryCache(new MemoryCacheOptions()),
+                NullLogger<LordFilmCdnProvider>.Instance);
+            var playlist = """
+                #EXTM3U
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus0",DEFAULT=YES,LANGUAGE="ru",URI="http://h/a1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus1",DEFAULT=NO,LANGUAGE="ru",URI="http://h/a2.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus2",DEFAULT=NO,LANGUAGE="ru",URI="http://h/a3.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus3",DEFAULT=NO,LANGUAGE="ru",URI="http://h/a4.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="rus4",DEFAULT=NO,LANGUAGE="ru",URI="http://h/a5.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="jpn5",DEFAULT=NO,LANGUAGE="ja",URI="http://h/a6.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="rus0",DEFAULT=YES,LANGUAGE="ru",URI="http://h/b1.m3u8"
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="jpn5",DEFAULT=NO,LANGUAGE="ja",URI="http://h/b6.m3u8"
+                #EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO="audio0"
+                v1.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO="failover-audio-0"
+                v1b.m3u8
+                """;
+
+            var result = provider.PostProcessPlaylist(playlist)!;
+            var lines = result.Split('\n');
+
+            // the mirror group is gone, but every russian rendition survives - they are
+            // distinct dubs, not re-encodes of one voice-over
+            var audio = lines.Where(l => l.Contains("TYPE=AUDIO")).ToArray();
+            Assert.Equal(6, audio.Length);
+            Assert.All(audio, l => Assert.Contains("GROUP-ID=\"audio0\"", l));
+            Assert.Equal(5, audio.Count(l => l.Contains("LANGUAGE=\"ru\"")));
+            Assert.Single(audio, l => l.Contains("NAME=\"jpn5\""));
+            Assert.DoesNotContain(lines, l => l.Contains("failover-audio-0"));
+            // one variant per resolution
+            Assert.Single(lines, l => l.Contains("EXT-X-STREAM-INF"));
+            Assert.Contains("v1.m3u8", lines);
         }
     }
 }

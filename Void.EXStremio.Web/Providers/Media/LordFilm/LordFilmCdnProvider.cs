@@ -481,7 +481,8 @@ namespace Void.EXStremio.Web.Providers.Media.LordFilm {
 
         // the master repeats every audio rendition once per mirror group (audio0 /
         // failover-audio-0) and repeats each variant per mirror - collapse to the first
-        // group and the first variant per resolution so players don't flatten duplicates
+        // group and the first variant per resolution so players don't flatten duplicates.
+        // the same-language renditions (rus0..rus4) are distinct dubs, so keep them all
         public string? PostProcessPlaylist(string playlist) {
             return PlaylistRewriter.CollapseDuplicateAudioGroups(playlist);
         }

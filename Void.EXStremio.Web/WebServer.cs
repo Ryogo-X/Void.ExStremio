@@ -59,11 +59,6 @@ namespace Void.EXStremio.Web {
             builder.Services.AddSingleton<PlaylistRewriter>();
             builder.Services.AddSingleton<ProviderCircuitBreaker>();
 
-            // the shared headless edge for the browser-dependent providers (lazy-launched,
-            // kept alive, idle shutdown after 8h) - hosted so it dies with the app
-            builder.Services.AddSingleton<SharedCdpBrowser>();
-            builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<SharedCdpBrowser>());
-
             var initWarnings = RegisterProviders(builder.Services);
 
             var app = builder.Build();

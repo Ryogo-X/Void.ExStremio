@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows.Input;
 using Microsoft.Win32;
 using Void.EXStremio.Models;
@@ -68,7 +68,7 @@ namespace Void.EXStremio.ViewModels {
 
         void OnSelectFile(object arg) {
             var view = new OpenFileDialog();
-            view.Filter = "Stremio executable (stremio.exe)|stremio.exe";
+            view.Filter = "Application executable|*.exe";
             if (view.ShowDialog() != true) { return; }
 
             ExecutablePath = view.FileName;

@@ -115,8 +115,8 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
-        public void PostProcessPlaylist_CollapsesFailoverMirrorGroupsAndKeepsOneTrackPerLanguage() {
-            // lordfilm master: audio0 + failover-audio-0 mirror, rus0..rus4 of one dub + jpn5
+        public void PostProcessPlaylist_CollapsesFailoverMirrorGroupsAndKeepsAllRenditions() {
+            // lordfilm-style master: audio0 + failover-audio-0 mirror, rus0..rus3 distinct dubs + jpn5
             var provider = CreateProvider("[]");
             var playlist = """
                 #EXTM3U
@@ -135,9 +135,11 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var result = provider.PostProcessPlaylist(playlist)!;
             var lines = result.Split('\n');
 
-            // the mirror group is gone, one track per language, one variant per resolution
+            // the mirror group is gone, every russian rendition survives (distinct dubs),
+            // one variant per resolution
             var audio = lines.Where(l => l.Contains("TYPE=AUDIO")).ToArray();
-            Assert.Equal(2, audio.Length);
+            Assert.Equal(4, audio.Length);
+            Assert.Equal(3, audio.Count(l => l.Contains("LANGUAGE=\"ru\"")));
             Assert.Contains(audio, l => l.Contains("NAME=\"rus0\"") && l.Contains("LANGUAGE=\"ru\""));
             Assert.Contains(audio, l => l.Contains("NAME=\"jpn5\""));
             Assert.DoesNotContain(lines, l => l.Contains("failover-audio-0"));

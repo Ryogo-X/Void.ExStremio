@@ -87,12 +87,12 @@ namespace Void.EXStremio.Web.Services {
         }
 
         // cdn masters repeat the same audio rendition set once per mirror/failover group
-        // (audio0 / failover-audio-0) or once per quality (audio1080 / audio720), and list the
-        // same voice-over once per rendition (rus0..rus4 of one dub). players such as stremio
-        // flatten every ext-x-media entry into one list, so each track shows up once per group
-        // and once per rendition. keep the first group, the first variant per resolution and the
-        // first track per language, and tag surviving tracks with a language parsed from the
-        // "(RUS)"/"(UKR)" suffix when the cdn doesn't spell LANGUAGE out.
+        // (audio0 / failover-audio-0) or once per quality (audio1080 / audio720). players such
+        // as stremio flatten every ext-x-media entry into one list, so each track shows up once
+        // per group. keep the first group and the first variant per resolution, and tag
+        // surviving tracks with a language parsed from the "(RUS)"/"(UKR)" suffix when the cdn
+        // doesn't spell LANGUAGE out. same-language renditions (rus0..rus4) are distinct dubs,
+        // so they all survive.
         public static string? CollapseDuplicateAudioGroups(string playlist) {
             var lines = playlist.Replace("\r\n", "\n").Split('\n');
 
@@ -113,7 +113,6 @@ namespace Void.EXStremio.Web.Services {
 
             var result = new List<string>(lines.Length);
             var seenResolutions = new HashSet<string>();
-            var seenLanguages = new HashSet<string>();
             var dropNextUri = false;
             foreach (var original in lines) {
                 var line = original;
@@ -132,10 +131,7 @@ namespace Void.EXStremio.Web.Services {
                         }
                     }
 
-                    // one rendition per language - the rest are the same voice-over re-encoded
-                    var language = Regex.Match(line, "LANGUAGE=\"(?<l>[^\"]+)\"").Groups["l"].Value;
-                    if (language.Length > 0 && !seenLanguages.Add(language)) { continue; }
-
+                    // same-language renditions are distinct dubs - keep them all
                     result.Add(line);
                 } else if (line.StartsWith("#EXT-X-STREAM-INF:")) {
                     line = Regex.Replace(line, "AUDIO=\"[^\"]+\"", $"AUDIO=\"{keep}\"");

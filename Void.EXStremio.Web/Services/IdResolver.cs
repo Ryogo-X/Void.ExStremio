@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Void.EXStremio.Web.Models;
+using Void.EXStremio.Web.Providers.Ids;
 using Void.EXStremio.Web.Providers.Metadata;
 
 namespace Void.EXStremio.Web.Services {
@@ -78,6 +79,17 @@ namespace Void.EXStremio.Web.Services {
                 } catch (Exception ex) {
                     logger.LogDebug("Tmdb imdb-id lookup failed for tmdb {Id}: {Message}", tmdbId, ex.Message);
                     imdbId = null;
+                }
+
+                // manhan's external-ids api answers tmdb lookups too (sparse coverage) -
+                // use it as a fallback before giving up
+                if (string.IsNullOrWhiteSpace(imdbId)) {
+                    var manhan = serviceProvider.GetServices<IKinopoiskIdProvider>()
+                        .OfType<ManhanExternalIdsProvider>()
+                        .FirstOrDefault();
+                    if (manhan != null) {
+                        imdbId = await manhan.GetImdbIdFromTmdbAsync(tmdbId, cancellationToken);
+                    }
                 }
 
                 if (!string.IsNullOrWhiteSpace(imdbId)) {
