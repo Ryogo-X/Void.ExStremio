@@ -33,6 +33,8 @@ namespace Void.EXStremio.ViewModels {
             appRoot.ConfigReloaded += OnConfigReloaded;
             appRoot.Exit += OnAppShutdown;
 
+            Log($"app start: closeStremio={appRoot.Config.CloseStremio} closeWithStremio={appRoot.Config.CloseWithStremio} exePath={appRoot.Config.StremioExePath ?? "<unset>"}");
+
             if (appRoot.Config.StartStremio) {
                 watcher?.RunProcess();
             }
@@ -60,6 +62,7 @@ namespace Void.EXStremio.ViewModels {
             if (config.CloseStremio) {
                 appRoot.Exit += OnAppExit;
             }
+            Log($"config reloaded: closeStremio={config.CloseStremio} watcher={(watcher != null ? "set" : "null")}");
 
             if (watcher == null) { return; }
 
@@ -70,16 +73,38 @@ namespace Void.EXStremio.ViewModels {
         }
 
         void OnStremioProcessExited() {
+            Log("stremio exited - closing main view");
             appRoot.Dispatcher.Invoke(() => {
                 appRoot.MainView.Close();
             });
         }
 
         void OnAppExit() {
-            if (watcher == null) { return; }
+            Log($"app exit: closeStremio={appRoot.Config.CloseStremio} watcher={(watcher != null ? "set" : "null")} exePath={appRoot.Config.StremioExePath ?? "<unset>"}");
 
-            watcher.ProcessExited -= OnStremioProcessExited;
-            watcher.StopProcess();
+            if (watcher != null) {
+                watcher.ProcessExited -= OnStremioProcessExited;
+                watcher.StopProcess();
+                return;
+            }
+
+            // the watcher is only built when the exe path exists at startup - if it moved
+            // (stremio auto-update) autoclose would silently do nothing, so fall back to
+            // the configured path: matching is name-based anyway
+            var exePath = appRoot.Config.StremioExePath;
+            if (!string.IsNullOrWhiteSpace(exePath)) {
+                new ProcessWatcher(exePath).StopProcess();
+            }
+        }
+
+        // lightweight trace for the autoclose path - see ProcessWatcher.Log
+        static void Log(string message) {
+            try {
+                var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autoclose.log");
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+            } catch {
+                // logging must never break the exit path
+            }
         }
 
         void OnAppShutdown() {
@@ -110,7 +135,14 @@ namespace Void.EXStremio.ViewModels {
         }
 
         void OnClose(object arg) {
-            CloseRequest?.Invoke(null);
+            Log("close command invoked");
+            if (CloseRequest != null) {
+                CloseRequest.Invoke(null);
+            } else {
+                // no window subscribed (e.g. DataContext wiring missed) - shut the app down
+                // directly so the exit handler still closes stremio
+                Application.Current.Shutdown();
+            }
         }
 
         void OnCopyAddonUrl(object arg) {

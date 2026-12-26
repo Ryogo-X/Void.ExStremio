@@ -66,9 +66,37 @@ namespace Void.EXStremio.Utility {
         }
 
         public void StopProcess() {
-            var process = GetProcess();
-            process?.Kill(true);
-            process?.Dispose();
+            // stremio is electron - many processes share the exe name. kill every path match;
+            // when none matches (the exe moved, e.g. an auto-update into a versioned folder),
+            // fall back to the name so autoclose still works
+            var name = Path.GetFileNameWithoutExtension(exePath);
+            var processes = Process.GetProcessesByName(name);
+            var matched = processes.Where(MatchesExePath).ToArray();
+            var targets = matched.Length > 0 ? matched : processes;
+            Log($"stop: exePath={exePath} name={name} found=[{string.Join(",", processes.Select(p => p.Id))}] matched=[{string.Join(",", matched.Select(p => p.Id))}]");
+
+            foreach (var process in targets) {
+                try {
+                    process.Kill(true);
+                    Log($"killed {process.Id}");
+                } catch (Exception ex) {
+                    // access denied (elevated stremio) or already exited - keep going
+                    Log($"kill {process.Id} failed: {ex}");
+                } finally {
+                    process.Dispose();
+                }
+            }
+        }
+
+        // lightweight trace for the autoclose path - the app has no console, so failures
+        // (nothing found, access denied) are only visible here
+        static void Log(string message) {
+            try {
+                var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autoclose.log");
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+            } catch {
+                // logging must never break the kill path
+            }
         }
 
         Process? GetProcess() {

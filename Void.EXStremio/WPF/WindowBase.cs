@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using System.Windows;
 
 namespace Void.EXStremio.WPF {
@@ -34,10 +35,32 @@ namespace Void.EXStremio.WPF {
         }
 
         void OnCloseRequested(bool? value) {
-            if (isDialog) {
-                DialogResult = value;
+            Log($"close requested (dialog={isDialog}, value={value?.ToString() ?? "null"})");
+            try {
+                // DialogResult throws when the window is not (still) a modal dialog - nobody
+                // reads the ShowDialog result, so Close() alone is enough to end the dialog
+                if (isDialog) {
+                    try {
+                        DialogResult = value;
+                    } catch (Exception ex) {
+                        Log($"set DialogResult failed, falling back to Close(): {ex.Message}");
+                    }
+                }
+                Close();
+                Log("close requested: window closed");
+            } catch (Exception ex) {
+                Log($"close requested failed: {ex}");
             }
-            Close();
+        }
+
+        // lightweight trace for the close path - see MainViewModel.Log
+        static void Log(string message) {
+            try {
+                var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "autoclose.log");
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}");
+            } catch {
+                // logging must never break the close path
+            }
         }
     }
 
