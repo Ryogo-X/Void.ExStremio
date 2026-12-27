@@ -13,6 +13,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
+using Void.EXStremio.Web.Providers.Media.Lift;
 using Void.EXStremio.Web.Providers.Media.LordFilm;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 using Void.EXStremio.Web.Services;
@@ -190,6 +191,13 @@ namespace Void.EXStremio.Web {
             // videohub's plapi 403s non-browser uas and its vk cdn edge 400s the firefox
             // baseline, so the provider gets a chrome client of its own
             serviceCollection.AddHttpClient(nameof(VideoHubCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
+            });
+
+            // lift's zenithjs embed and the interkh master serve chrome uas only (verified
+            // 2026-12), so the provider gets a chrome client of its own
+            serviceCollection.AddHttpClient(nameof(LiftCdnProvider)).ConfigureHttpClient(httpClient => {
                 httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
             });

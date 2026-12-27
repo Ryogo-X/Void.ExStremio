@@ -17,7 +17,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
     // cdn); the hls master carries every dub as an audio track, so one stream per title is
     // emitted and playback goes through /stream/proxy like lordfilm's. Unknown titles answer
     // 404 with an error page - negative-cached like videohub's empty catalogs.
-    class LiftCdnProvider : MediaProviderBase, IMediaProvider {
+    class LiftCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider {
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
@@ -198,6 +198,25 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             // unreachable - CanGetMedia is false: lift streams go through /stream/proxy
             throw new NotSupportedException("LiftCdnProvider does not serve play links; its streams go through /stream/proxy.");
         }
+
+        #region IProxifiedMediaProvider
+        // the interkh cdn hosts rotate (hye1eaipby4w / fzbvbmcbajbbbb / ...) - match the zone
+        public bool CanHandleUri(string uri) {
+            return Uri.TryCreate(uri, UriKind.Absolute, out var parsed)
+                && parsed.Host.EndsWith(".interkh.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string ToAbsoluteUri(string baseUri, string relativeUri) {
+            return new Uri(new Uri(baseUri), relativeUri).ToString();
+        }
+
+        // the master repeats every audio rendition once per mirror group (audio0 /
+        // failover-audio-0) and repeats each variant per mirror - collapse to the first
+        // group and the first variant per resolution so players don't flatten duplicates
+        public string? PostProcessPlaylist(string playlist) {
+            return PlaylistRewriter.CollapseDuplicateAudioGroups(playlist);
+        }
+        #endregion
 
         #region Embed parsing
         internal static async Task<LiftEmbed?> ParseEmbedAsync(string html) {

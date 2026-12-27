@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Net.Http.Headers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
+using Void.EXStremio.Web.Providers.Media.Lift;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 
 namespace Void.EXStremio.Web.Tests.Unit {
@@ -58,6 +59,14 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var client = CreateFactory().CreateClient(nameof(VideoHubCdnProvider));
 
             // vk okcdn 400s the firefox baseline and plapi 403s non-browser uas
+            Assert.Equal(ChromeUA, UserAgentOf(client));
+        }
+
+        [Fact]
+        public void LiftClient_SingleChromeUserAgent() {
+            var client = CreateFactory().CreateClient(nameof(LiftCdnProvider));
+
+            // zenithjs serves chrome uas only (verified 2026-12)
             Assert.Equal(ChromeUA, UserAgentOf(client));
         }
     }

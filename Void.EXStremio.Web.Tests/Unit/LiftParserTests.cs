@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Providers.Media.Lift;
 
 namespace Void.EXStremio.Web.Tests.Unit {
@@ -6,6 +9,19 @@ namespace Void.EXStremio.Web.Tests.Unit {
     // listed first, as the live friersen embed does), movies carry an unquoted-key
     // "source: {...}" block inside makePlayer({...}).
     public class LiftParserTests {
+        static LiftCdnProvider CreateProvider() {
+            var services = new ServiceCollection();
+            services.AddHttpClient(nameof(LiftCdnProvider));
+            var factory = services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
+            return new LiftCdnProvider(factory, new MemoryCache(new MemoryCacheOptions()), NullLogger<LiftCdnProvider>.Instance);
+        }
+
+        static int CountOf(string text, string needle) {
+            var count = 0;
+            var pos = 0;
+            while ((pos = text.IndexOf(needle, pos, StringComparison.Ordinal)) >= 0) { count++; pos += needle.Length; }
+            return count;
+        }
         const string SerialFixture = """
             seasons: [{"season":2,"blocked":false,"episodes":[{"episode":"1","id":820973,"videoKey":1228271,"dash":"https://hye1eaipby4w.interkh.com/01_26/24/16/ES4XIPJO/1228271.mpd?fckz2=x","hls":"https://hye1eaipby4w.interkh.com/01_24_26/01/24/16/IIV2N4BO/ZBGT3JUC.mp4/master.m3u8?fckz2=x","audio":{"names":["Anilibria","Japan Original"],"order":[0,1]},"cc":[{"url":"https://hye1eaipby4w.interkh.com/01_24_26/01/24/16/PGI5DWNJ/YTU5WM7O/4e5f9eef64.vtt?ha=x","name":"Eng. full gen. - 1"}]},{"episode":"2","id":820974,"hls":"https://hye1eaipby4w.interkh.com/01_24_26/01/24/16/KJ3BSAY3/56KMDYJX.mp4/master.m3u8?fckz2=x","audio":{"names":["Anilibria"],"order":[0]}}]},{"season":1,"blocked":false,"episodes":[{"episode":"1","id":820900,"hls":"https://hye1eaipby4w.interkh.com/08_20_25/08/20/16/QNFZ6WXH/REINK5KJ.mp4/master.m3u8?fckz2=x","audio":{"names":["Anilibria","delete"]},"cc":[]},{"episode":"2","id":820901,"hls":"https://hye1eaipby4w.interkh.com/08_20_25/08/20/16/3M2YO2O4/PUWHEVKT.mp4/master.m3u8?fckz2=x"}]}]
             """;
@@ -79,6 +95,41 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var embed = await LiftCdnProvider.ParseEmbedAsync("<html><body>nothing here</body></html>");
 
             Assert.Null(embed);
+        }
+
+        [Fact]
+        public void PostProcessPlaylist_CollapsesDuplicateMirrorGroups() {
+            // the live friersen master repeats every rendition per mirror group (audio0 /
+            // failover-audio-0) and repeats each variant per mirror - same shape as lordfilm's
+            const string master = """
+                #EXTM3U
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="Anilibria",DEFAULT=YES
+                #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover-audio-0",NAME="Anilibria",DEFAULT=YES
+                #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="failover-audio-0",RESOLUTION=1280x720
+                https://hye1eaipby4w.interkh.com/a/720/index.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="audio0",RESOLUTION=1280x720
+                https://hye1eaipby4w.interkh.com/a/720b/index.m3u8
+                #EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="audio0",RESOLUTION=640x360
+                https://hye1eaipby4w.interkh.com/a/360/index.m3u8
+                """;
+
+            var result = CreateProvider().PostProcessPlaylist(master);
+
+            Assert.NotNull(result);
+            Assert.Equal(1, CountOf(result!, "GROUP-ID=\"audio0\""));
+            Assert.DoesNotContain("failover-audio-0", result!);
+            Assert.Equal(1, CountOf(result!, "RESOLUTION=1280x720"));
+            // the dropped mirror variant's uri line goes with its stream-inf
+            Assert.DoesNotContain("720b/index.m3u8", result!);
+            Assert.Contains("720/index.m3u8", result!);
+        }
+
+        [Theory]
+        [InlineData("https://hye1eaipby4w.interkh.com/07_28_26/master.m3u8", true)]
+        [InlineData("https://vd01.okcdn.ru/video/master.m3u8", false)]
+        public void CanHandleUri_InterkhZone(string uri, bool expected) {
+            // interkh hosts rotate (hye1eaipby4w / fzbvbmcbajbbbb / ...) - match the zone
+            Assert.Equal(expected, CreateProvider().CanHandleUri(uri));
         }
     }
 }
