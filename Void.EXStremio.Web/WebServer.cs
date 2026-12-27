@@ -13,6 +13,7 @@ using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
+using Void.EXStremio.Web.Providers.Media.Alloha;
 using Void.EXStremio.Web.Providers.Media.Lift;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 using Void.EXStremio.Web.Services;
@@ -185,6 +186,13 @@ namespace Void.EXStremio.Web {
             serviceCollection.AddHttpClient(nameof(LiftCdnProvider)).ConfigureHttpClient(httpClient => {
                 httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
+            });
+
+            // alloha's userplay cdn 403s non-browser uas (verified 2026-12)
+            serviceCollection.AddHttpClient(nameof(AllohaCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
+                httpClient.Timeout = TimeSpan.FromSeconds(45);
             });
 
             // proxy fetches cdn content (playlists/segments) - interkh rejects the firefox
