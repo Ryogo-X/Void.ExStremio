@@ -61,6 +61,21 @@ namespace Void.EXStremio.Web.Tests.Unit {
         }
 
         [Fact]
+        public async Task IsPlaylistAsync_Mpd_ShortCircuitsTrue() {
+            // .mpd short-circuits before the content-type probe, so no http call happens
+            var rewriter = CreateRewriter("");
+            Assert.True(await rewriter.IsPlaylistAsync("https://ghzbfjzbazc.interkh.com/08_25/20/16/MLFF5JF6/1194536.mpd"));
+        }
+
+        [Fact]
+        public async Task IsPlaylistAsync_MpdWithQuery_ShortCircuitsTrue() {
+            // interkh signs the mpd with query params - the extension check must look at the
+            // path, not the raw uri suffix, or the generic regex pass mangles the xml
+            var rewriter = CreateRewriter("");
+            Assert.True(await rewriter.IsPlaylistAsync("https://hye1eaipby4w.interkh.com/08_25/20/16/MLFF5JF6/1194536.mpd?fckz2=78bb80c9b42cfad&ha=e27ffa9a902e4a3"));
+        }
+
+        [Fact]
         public async Task FetchRewritten_RewritesAbsoluteAndRelativeUris() {
             var playlist = "#EXTM3U\n" +
                            "#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1280x720\n" +
@@ -149,6 +164,37 @@ namespace Void.EXStremio.Web.Tests.Unit {
             // error pages keep their own content type instead of the mpegurl coercion
             Assert.Equal("text/html", contentType);
             Assert.Equal(errorBody, Encoding.UTF8.GetString(content));
+        }
+
+        // mpd-aware rewrite: interkh dash mpds carry relative SegmentTemplate templates
+        // resolved against the first <BaseURL> mirror; the generic uri regex can't catch them
+        const string MpdFixture = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+              <BaseURL>https://ghzbfjzbazc.interkh.com/08_25/20/16/MLFF5JF6/</BaseURL>
+              <Period id="0">
+                <AdaptationSet maxHeight="1080" contentType="video">
+                  <Representation mimeType="video/webm" bandwidth="6980440" height="1080" width="1920" id="6">
+                    <SegmentTemplate initialization="21.1194536/init.webm?fckz2=x&amp;ha=y" media="21.1194536/$Number$.webm?hi=z&amp;hc=w" startNumber="1" timescale="1000000">
+                      <SegmentTimeline><S t="0" d="10000000"></S></SegmentTimeline>
+                    </SegmentTemplate>
+                  </Representation>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+            """;
+
+        [Fact]
+        public void RewriteMpd_ProxiesSegmentTemplatesAgainstBaseUrl() {
+            var result = PlaylistRewriter.RewriteMpd(MpdFixture);
+
+            Assert.NotNull(result);
+            // the media template resolves against the first BaseURL; the $Number$ placeholder
+            // stays literal inside the base64 and travels via ?seg= for the proxy to substitute
+            Assert.Contains(ProxyFor("https://ghzbfjzbazc.interkh.com/08_25/20/16/MLFF5JF6/21.1194536/$Number$.webm?hi=z&hc=w") + "?seg=$Number$", result!);
+            Assert.Contains(ProxyFor("https://ghzbfjzbazc.interkh.com/08_25/20/16/MLFF5JF6/21.1194536/init.webm?fckz2=x&ha=y"), result!);
+            // the BaseURL itself is left alone - templates are absolute after the rewrite
+            Assert.Contains("<BaseURL>https://ghzbfjzbazc.interkh.com/08_25/20/16/MLFF5JF6/</BaseURL>", result!);
         }
     }
 }

@@ -137,9 +137,15 @@ namespace Void.EXStremio.Web.Controllers {
 
         [HttpGet("/stream/proxy/{**encodedUrl}")]
         [HttpHead("/stream/proxy/{**encodedUrl}")]
-        public async Task<IActionResult> Proxy(string encodedUrl, CancellationToken cancellationToken) {
+        public async Task<IActionResult> Proxy(string encodedUrl, CancellationToken cancellationToken, [FromQuery]string? seg = null) {
             if (!TryDecodeUrl(encodedUrl, out var uriString) || !Uri.TryCreate(uriString, UriKind.Absolute, out _)) {
                 return BadRequest("Invalid encoded url.");
+            }
+
+            // dash segment templates carry a literal $Number$ inside the proxied url; the client
+            // substitutes the number into the ?seg= query, which travels with the base64 path
+            if (!string.IsNullOrEmpty(seg)) {
+                uriString = uriString.Replace("$Number$", seg);
             }
 
             try {

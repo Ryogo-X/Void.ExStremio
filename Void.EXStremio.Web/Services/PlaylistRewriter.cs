@@ -24,6 +24,7 @@ namespace Void.EXStremio.Web.Services {
         public async Task<bool> IsPlaylistAsync(string uriString, CancellationToken cancellationToken = default) {
             if (uriString.EndsWith(".ts") || uriString.EndsWith(".m4s")) { return false; }
             if (uriString.EndsWith(".m3u8")) { return true; }
+            if (IsMpdUri(uriString)) { return true; }
 
             // unknown extension - probe the resolved url
             var client = httpClientFactory.CreateClient("proxy");
@@ -36,7 +37,8 @@ namespace Void.EXStremio.Web.Services {
             // "application/x-mpegURL") - compare case-insensitively
             var mediaType = headResponse.Content.Headers.ContentType?.MediaType;
             return string.Equals(mediaType, "application/vnd.apple.mpegurl", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(mediaType, "application/x-mpegurl", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(mediaType, "application/x-mpegurl", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mediaType, "application/dash+xml", StringComparison.OrdinalIgnoreCase);
         }
 
         public async Task<(byte[] Content, string ContentType, int StatusCode)> FetchRewrittenAsync(HttpRequest request, string uriString, CancellationToken cancellationToken = default) {
@@ -46,7 +48,12 @@ namespace Void.EXStremio.Web.Services {
 
             // only a successful response is a playlist worth rewriting - an error page (404/500)
             // is passed through as-is and the controller forwards its status
-            if (response.IsSuccessStatusCode) {
+            var isMpd = IsMpdUri(uriString);
+            if (response.IsSuccessStatusCode && isMpd) {
+                // the generic uri regex can't catch interkh's relative SegmentTemplate
+                // templates - the mpd-aware rewrite resolves them against the first BaseURL
+                playlist = RewriteMpd(playlist) ?? playlist;
+            } else if (response.IsSuccessStatusCode) {
                 // relative uris are resolved against the playlist uri by the provider that knows the cdn
                 var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()
                     .OfType<IProxifiedMediaProvider>()
@@ -77,13 +84,45 @@ namespace Void.EXStremio.Web.Services {
             }
 
             var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (response.IsSuccessStatusCode && (string.IsNullOrEmpty(mediaType) || !mediaType.Contains(".mpegurl"))) {
+            if (isMpd) {
+                mediaType = "application/dash+xml";
+            } else if (response.IsSuccessStatusCode && (string.IsNullOrEmpty(mediaType) || !mediaType.Contains(".mpegurl"))) {
                 mediaType = "application/vnd.apple.mpegurl";
             }
             // an error page without a content type falls back like the non-playlist proxy path
             mediaType ??= "application/octet-stream";
 
             return (Encoding.UTF8.GetBytes(playlist), mediaType, (int)response.StatusCode);
+        }
+
+        // interkh signs the mpd uri with query params (.../1194536.mpd?fckz2=...), so the
+        // extension check must look at the path, not the raw uri suffix
+        static bool IsMpdUri(string uriString) {
+            if (uriString.EndsWith(".mpd", StringComparison.OrdinalIgnoreCase)) { return true; }
+            return Uri.TryCreate(uriString, UriKind.Absolute, out var uri)
+                && uri.AbsolutePath.EndsWith(".mpd", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // interkh dash mpds carry relative SegmentTemplate templates (media="21.1194536/$Number$.webm?...")
+        // resolved against the first <BaseURL> mirror. rewrite each template's initialization/media into
+        // absolute proxied urls; the $Number$ placeholder stays literal inside the base64 and travels
+        // via ?seg= so the proxy substitutes it before fetching the segment
+        internal static string? RewriteMpd(string mpd) {
+            var baseMatch = Regex.Match(mpd, "<BaseURL>(https?://[^<]+)</BaseURL>");
+            if (!baseMatch.Success) { return null; }
+            var baseUrl = baseMatch.Groups[1].Value;
+
+            return Regex.Replace(mpd, "<SegmentTemplate(?<attrs>[^>]*)>", m => {
+                var rewritten = Regex.Replace(m.Groups["attrs"].Value, "(initialization|media)=\"(?<url>[^\"]+)\"", attr => {
+                    var url = attr.Groups["url"].Value.Replace("&amp;", "&");
+                    if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) { url = baseUrl + url; }
+
+                    var proxied = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url));
+                    if (url.Contains("$Number$", StringComparison.Ordinal)) { proxied += "?seg=$Number$"; }
+                    return attr.Groups[1].Value + "=\"" + proxied + "\"";
+                });
+                return "<SegmentTemplate" + rewritten + ">";
+            });
         }
 
         // cdn masters repeat the same audio rendition set once per mirror/failover group

@@ -71,12 +71,14 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             }
 
             string? masterUrl;
+            string? dashUrl;
             string? title;
             string[]? audioNames;
             LiftCc[]? cc;
 
             if (embed.Movie != null && !season.HasValue) {
                 masterUrl = embed.Movie.Hls;
+                dashUrl = embed.Movie.Dash;
                 title = meta?.Name ?? embed.Movie.Title;
                 audioNames = embed.Movie.AudioNames;
                 cc = embed.Movie.Cc;
@@ -86,19 +88,34 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
 
                 var selection = SelectEpisode(seasons, season, episode);
                 if (selection == null) { return []; }
-                var (seasonNumber, episodeItem2) = selection.Value;
+                var (seasonNumber, episodeItem) = selection.Value;
 
-                masterUrl = episodeItem2.Hls;
-                title = $"S{seasonNumber} E{episodeItem2.Episode}";
-                audioNames = episodeItem2.AudioNames;
-                cc = episodeItem2.Cc;
+                masterUrl = episodeItem.Hls;
+                dashUrl = episodeItem.Dash;
+                title = $"S{seasonNumber} E{episodeItem.Episode}";
+                audioNames = episodeItem.AudioNames;
+                cc = episodeItem.Cc;
             }
 
-            if (string.IsNullOrWhiteSpace(masterUrl)) { return []; }
+            var streams = new List<MediaStream>();
+            if (!string.IsNullOrWhiteSpace(masterUrl)) {
+                var quality = await ProbeQualityAsync(masterUrl!, cancellationToken);
+                streams.Add(BuildStream(masterUrl!, title, audioNames, cc, quality));
+            }
+            // the dash mpd carries the 1080p ladder the hls master lacks - emit it too
+            if (!string.IsNullOrWhiteSpace(dashUrl)) {
+                var dashQuality = await ProbeMpdQualityAsync(dashUrl!, cancellationToken);
+                streams.Add(BuildStream(dashUrl!, title, audioNames, cc, dashQuality));
+            }
+            if (streams.Count == 0) { return []; }
 
-            var quality = await ProbeQualityAsync(masterUrl!, cancellationToken);
+            var streamsArray = streams.ToArray();
+            cache.Set(ckStreams, streamsArray, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Stream });
+            return streamsArray;
+        }
 
-            var stream = new MediaStream() {
+        MediaStream BuildStream(string url, string? title, string[]? audioNames, LiftCc[]? cc, int quality) {
+            return new MediaStream() {
                 ProviderName = ServiceName,
                 CdnName = ServiceName.ToLowerInvariant(),
                 Name = quality > 0 ? $"[{ServiceName}]\n[{quality}p]" : $"[{ServiceName}]",
@@ -108,13 +125,9 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
                 Translation = audioNames?.FirstOrDefault(),
                 Quality = quality,
                 // the master binds its segments to the fetching ip - fetch via the proxy
-                Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(masterUrl!)),
+                Url = "/stream/proxy/" + Convert.ToBase64String(Encoding.UTF8.GetBytes(url)),
                 Subtitles = BuildSubtitles(cc)
             };
-
-            var streamsArray = new[] { stream };
-            cache.Set(ckStreams, streamsArray, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Stream });
-            return streamsArray;
         }
 
         // the embed answers 404 with an error page for unknown titles; zenithjs serves chrome
@@ -156,12 +169,40 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
                 if (!response.IsSuccessStatusCode) { return 0; }
 
                 var master = await response.Content.ReadAsStringAsync(cancellationToken);
-                var height = 0;
-                foreach (Match m in Regex.Matches(master, "RESOLUTION=[0-9]+x(?<height>[0-9]+)")) {
-                    if (int.TryParse(m.Groups["height"].Value, out var h) && h > height) { height = h; }
-                }
+                return ProbeMasterQuality(master);
+            } catch (HttpRequestException) {
+                return 0;
+            }
+        }
 
-                return height;
+        // dash spells quality as Representation height= attributes, not hls RESOLUTION=
+        static int ProbeMasterQuality(string master) {
+            var height = 0;
+            foreach (Match m in Regex.Matches(master, "RESOLUTION=[0-9]+x(?<height>[0-9]+)")) {
+                if (int.TryParse(m.Groups["height"].Value, out var h) && h > height) { height = h; }
+            }
+            return height;
+        }
+
+        internal static int ProbeMpdQuality(string mpd) {
+            var height = 0;
+            // only Representation height= counts - the AdaptationSet maxHeight/maxWidth describe
+            // the ceiling of the ladder, not a rendition the client can actually pick
+            foreach (Match m in Regex.Matches(mpd, "<Representation[^>]*height=\"(?<h>[0-9]+)\"")) {
+                if (int.TryParse(m.Groups["h"].Value, out var h) && h > height) { height = h; }
+            }
+            return height;
+        }
+
+        async Task<int> ProbeMpdQualityAsync(string mpdUrl, CancellationToken cancellationToken) {
+            try {
+                using var request = new HttpRequestMessage(HttpMethod.Get, mpdUrl);
+                request.Headers.TryAddWithoutValidation("Referer", embedReferer);
+                using var response = await GetHttpClient().SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode) { return 0; }
+
+                var mpd = await response.Content.ReadAsStringAsync(cancellationToken);
+                return ProbeMpdQuality(mpd);
             } catch (HttpRequestException) {
                 return 0;
             }

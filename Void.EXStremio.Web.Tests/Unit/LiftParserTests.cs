@@ -160,5 +160,15 @@ namespace Void.EXStremio.Web.Tests.Unit {
             // interkh hosts rotate (hye1eaipby4w / fzbvbmcbajbbbb / ...) - match the zone
             Assert.Equal(expected, CreateProvider().CanHandleUri(uri));
         }
+
+        [Fact]
+        public void ProbeMpdQuality_MaxRepresentationHeightWins() {
+            // dash spells quality as Representation height= attributes, not hls RESOLUTION=;
+            // the AdaptationSet maxHeight is the ladder ceiling, not a pickable rendition - it
+            // must not inflate the label (interkh friersen s1e1 carries maxHeight="1080")
+            var mpd = """<AdaptationSet maxHeight="2160" contentType="video"><Representation height="720" width="1280" id="6"/><Representation height="1080" width="1920" id="7"/></AdaptationSet>""";
+
+            Assert.Equal(1080, LiftCdnProvider.ProbeMpdQuality(mpd));
+        }
     }
 }
