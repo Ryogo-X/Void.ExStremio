@@ -51,8 +51,14 @@ namespace Void.EXStremio.Web.Services {
             var isMpd = IsMpdUri(uriString);
             if (response.IsSuccessStatusCode && isMpd) {
                 // the generic uri regex can't catch interkh's relative SegmentTemplate
-                // templates - the mpd-aware rewrite resolves them against the first BaseURL
-                playlist = RewriteMpd(playlist) ?? playlist;
+                // templates - the mpd-aware rewrite resolves them against the first BaseURL.
+                // a rewrite failure must not 500 the player: fall through to the raw mpd
+                try {
+                    playlist = RewriteMpd(playlist) ?? playlist;
+                } catch (Exception) {
+                    // served unrewritten - the player resolves relative templates against
+                    // the proxy path and fails visibly rather than opaquely
+                }
             } else if (response.IsSuccessStatusCode) {
                 // relative uris are resolved against the playlist uri by the provider that knows the cdn
                 var proxifiedProvider = serviceProvider.GetServices<IMediaProvider>()

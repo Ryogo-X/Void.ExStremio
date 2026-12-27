@@ -155,6 +155,11 @@ namespace Void.EXStremio.Web.Controllers {
                 // 502 beats an unhandled 500 for the player
                 logger.LogWarning("Proxy fetch failed for {Uri}: {Message}", uriString, ex.Message);
                 return StatusCode(StatusCodes.Status502BadGateway);
+            } catch (Exception ex) {
+                // anything else (mpd rewrite regex, malformed content) must not die silently -
+                // log the stack so the next 500 is diagnosable
+                logger.LogError(ex, "Proxy failed for {Uri}", uriString);
+                return StatusCode(StatusCodes.Status500InternalServerError);
             }
         }
 
