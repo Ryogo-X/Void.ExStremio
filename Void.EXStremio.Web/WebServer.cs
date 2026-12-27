@@ -16,6 +16,7 @@ using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.Alloha;
 using Void.EXStremio.Web.Providers.Media.Kinogo;
 using Void.EXStremio.Web.Providers.Media.Lift;
+using Void.EXStremio.Web.Providers.Media.Mikai;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 using Void.EXStremio.Web.Services;
 
@@ -204,6 +205,12 @@ namespace Void.EXStremio.Web {
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
                 httpClient.DefaultRequestVersion = new Version(1, 1);
                 httpClient.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+            });
+
+            // mikai's api + the ashdi embed serve chrome uas
+            serviceCollection.AddHttpClient(nameof(MikaiCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
             });
 
             // proxy fetches cdn content (playlists/segments) - interkh rejects the firefox
