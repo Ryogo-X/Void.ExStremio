@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Kodik;
+using Void.EXStremio.Web.Providers.Media.Kodik.Models;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Tests.Integration {
@@ -67,6 +68,54 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => Assert.Contains("solodcdn.com", DecodeProxiedUrl(s.Url!)));
+        }
+
+        [Fact]
+        public async Task GetStreams_Frieren_RequestedSeasonBeatsApiOrder() {
+            var provider = CreateProvider();
+            // Frieren - kodik serves the seasons as separate materials and lists s2
+            // before s1, so an s01e01 request must not land on the s2 material
+            var s1e1 = await provider.GetStreams("tt22248376", season: 1, episode: 1);
+            var s2e1 = await provider.GetStreams("tt22248376", season: 2, episode: 1);
+
+            Assert.NotEmpty(s1e1);
+            Assert.NotEmpty(s2e1);
+            // the same dub playing a different episode must resolve to a different file
+            var s1Urls = s1e1.Select(s => DecodeProxiedUrl(s.Url!)).ToHashSet();
+            var s2Urls = s2e1.Select(s => DecodeProxiedUrl(s.Url!)).ToHashSet();
+            Assert.Empty(s1Urls.Intersect(s2Urls));
+            Assert.All(s1Urls.Concat(s2Urls), u => {
+                Assert.Contains("solodcdn.com", u);
+                Assert.Contains(".m3u8", u);
+            });
+        }
+
+        [Fact]
+        public void ResolveEmbedLink_PrefersEpisode_ThenSeason_ThenMaterialLink() {
+            var dub = new KodikMaterial() {
+                Link = "//kodikplayer.com/serial/53973/hash/720p",
+                Seasons = new Dictionary<string, KodikSeason> {
+                    ["1"] = new KodikSeason() {
+                        Link = "//kodikplayer.com/season/94760/hash/720p",
+                        Episodes = new Dictionary<string, string> {
+                            ["1"] = "//kodikplayer.com/seria/1211482/hash/720p"
+                        }
+                    }
+                }
+            };
+
+            // the requested episode has its own link
+            Assert.Equal("//kodikplayer.com/seria/1211482/hash/720p",
+                KodikCdnProvider.ResolveEmbedLink(dub, season: 1, episode: 1));
+            // episode not enumerated - the season link still belongs to the right season
+            Assert.Equal("//kodikplayer.com/season/94760/hash/720p",
+                KodikCdnProvider.ResolveEmbedLink(dub, season: 1, episode: 5));
+            // season not on this material - fall back to the material's serial embed
+            Assert.Equal("//kodikplayer.com/serial/53973/hash/720p",
+                KodikCdnProvider.ResolveEmbedLink(dub, season: 2, episode: 1));
+            // no seasons at all (movie) - the material link stands
+            Assert.Equal("//kodikplayer.com/serial/53973/hash/720p",
+                KodikCdnProvider.ResolveEmbedLink(dub, season: null, episode: null));
         }
 
         [Fact]

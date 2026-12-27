@@ -10,7 +10,9 @@ using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Providers.Media.Kodik {
     // Kodik (kodikplayer.com / solodcdn) - ru anime/video host with an id-based api.
-    // Search by imdb/kp id returns one entry per dub, each with a player embed link.
+    // Search by imdb/kp id returns one entry per dub, each with a player embed link;
+    // with_episodes=true adds the material's seasons and per-episode embed links,
+    // which is what tells the separate per-season materials of one title apart.
     // The embed page carries the urlParams signing json, the vInfo type/hash/id and the
     // player script; the script's atob(...) reveals the /ftor endpoint, whose answer's
     // link srcs are caesar-shifted + base64-encoded solodcdn urls. The cdn serves
@@ -72,9 +74,16 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             var materials = await SearchAsync(id, cancellationToken);
             if (materials == null || materials.Length == 0) { return []; }
 
-            // one entry per dub, voice translations first, in api order otherwise
-            var dubs = materials
-                .OrderByDescending(x => x.Translation?.Type == "voice")
+            // one entry per dub, voice translations first, in api order otherwise.
+            // kodik serves serials as separate per-season materials in no particular
+            // season order (s2 can come before s1), so a season request must prefer
+            // the materials that actually carry that season
+            IOrderedEnumerable<KodikMaterial> ranked = materials
+                .OrderByDescending(x => x.Translation?.Type == "voice");
+            if (season.HasValue) {
+                ranked = ranked.OrderByDescending(x => x.Seasons?.ContainsKey(season.Value.ToString()) == true);
+            }
+            var dubs = ranked
                 .GroupBy(x => x.Translation?.Title ?? x.Id ?? "", StringComparer.OrdinalIgnoreCase)
                 .SelectMany(x => x.Take(1))
                 .Take(MaxDubs)
@@ -99,9 +108,10 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
 
         // embed page -> player script -> /ftor endpoint -> decrypted solodcdn manifest
         async Task<MediaStream?> GetDubStreamAsync(KodikMaterial dub, int? season, int? episode, CancellationToken cancellationToken) {
-            if (string.IsNullOrWhiteSpace(dub.Link)) { return null; }
+            var embedLink = ResolveEmbedLink(dub, season, episode);
+            if (string.IsNullOrWhiteSpace(embedLink)) { return null; }
 
-            var embedUrl = dub.Link.StartsWith("//", StringComparison.Ordinal) ? "https:" + dub.Link : dub.Link;
+            var embedUrl = embedLink.StartsWith("//", StringComparison.Ordinal) ? "https:" + embedLink : embedLink;
             var isSerial = embedUrl.Contains("/serial/", StringComparison.Ordinal);
             if (isSerial) {
                 // serials address one episode through the query; movies ignore it
@@ -178,6 +188,23 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
             };
         }
 
+        // a per-episode link addresses exactly this episode; the season link is the
+        // fallback when the episode is not enumerated, and the material's own link
+        // (a serial embed addressed through the season/episode query) when the api
+        // returned no seasons at all (movies, season-less materials)
+        internal static string? ResolveEmbedLink(KodikMaterial dub, int? season, int? episode) {
+            if (season.HasValue && dub.Seasons != null
+                    && dub.Seasons.TryGetValue(season.Value.ToString(), out var seasonInfo)) {
+                if (episode.HasValue && seasonInfo.Episodes != null
+                        && seasonInfo.Episodes.TryGetValue(episode.Value.ToString(), out var episodeLink)
+                        && !string.IsNullOrWhiteSpace(episodeLink)) {
+                    return episodeLink;
+                }
+                if (!string.IsNullOrWhiteSpace(seasonInfo.Link)) { return seasonInfo.Link; }
+            }
+            return dub.Link;
+        }
+
         // searches kodik by imdb/kp id; results are cached per source id
         async Task<KodikMaterial[]?> SearchAsync(string id, CancellationToken cancellationToken) {
             var ckSearch = CACHE_KEY_SEARCH.Replace("[id]", id);
@@ -191,7 +218,9 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik {
                 var form = new Dictionary<string, string> {
                     ["token"] = apiKey,
                     [idKey] = idValue,
-                    ["limit"] = "50"
+                    ["limit"] = "50",
+                    // per-season materials carry their seasons/episodes only with this
+                    ["with_episodes"] = "true"
                 };
                 using var response = await client.PostAsync(searchUri, new FormUrlEncodedContent(form), cancellationToken);
                 if (!response.IsSuccessStatusCode) {

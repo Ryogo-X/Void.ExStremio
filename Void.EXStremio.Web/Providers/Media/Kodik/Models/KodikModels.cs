@@ -52,6 +52,22 @@ namespace Void.EXStremio.Web.Providers.Media.Kodik.Models {
 
         [JsonPropertyName("imdb_id")]
         public string? ImdbId { get; set; }
+
+        // present when searching with with_episodes=true; keyed by season number.
+        // kodik serves serials as separate per-season materials (one dub per season),
+        // so this is what tells the seasons of one title apart
+        [JsonPropertyName("seasons")]
+        public Dictionary<string, KodikSeason>? Seasons { get; set; }
+    }
+
+    // one season of a serial material: its season embed link and, when the search
+    // asked for episodes, the per-episode embed links keyed by episode number
+    class KodikSeason {
+        [JsonPropertyName("link")]
+        public string? Link { get; set; }
+
+        [JsonPropertyName("episodes")]
+        public Dictionary<string, string>? Episodes { get; set; }
     }
 
     class KodikTranslation {
