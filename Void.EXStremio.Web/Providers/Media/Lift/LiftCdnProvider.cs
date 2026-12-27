@@ -70,7 +70,6 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
                 return [];
             }
 
-            LiftEpisode? episodeItem = null;
             string? masterUrl;
             string? title;
             string[]? audioNames;
