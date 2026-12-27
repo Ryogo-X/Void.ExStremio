@@ -38,7 +38,7 @@ namespace Void.EXStremio.Web.Tests.Unit {
         public void ProxyClient_SingleChromeUserAgentAndAcceptLanguage_KeepsLongerTimeout() {
             var client = CreateFactory().CreateClient("proxy");
 
-            // interkh (lordfilm's cdn) answers 410 to the firefox baseline, so the proxy client
+            // interkh (lift's cdn) answers 410 to the firefox baseline, so the proxy client
             // replaces it with a chrome ua - exactly one, and one Accept-Language (not duplicated);
             // the 60s timeout must survive
             Assert.Equal(ChromeUA, UserAgentOf(client));

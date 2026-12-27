@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Lift.Models;
-using Void.EXStremio.Web.Providers.Media.LordFilm;
+
 using Void.EXStremio.Web.Services;
 using Void.EXStremio.Web.Utility;
 
@@ -310,7 +310,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             var marker = html.IndexOf("seasons:", StringComparison.Ordinal);
             if (marker < 0) { return null; }
 
-            var arr = LordFilmCdnProvider.ExtractBalanced(html, html.IndexOf('[', marker), '[', ']');
+            var arr = ExtractBalanced(html, html.IndexOf('[', marker), '[', ']');
             if (string.IsNullOrEmpty(arr)) { return null; }
 
             LiftSeason[]? root;
@@ -355,7 +355,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             var start = html.IndexOf("source:", StringComparison.Ordinal);
             if (start < 0) { return null; }
 
-            var src = LordFilmCdnProvider.ExtractBalanced(html, html.IndexOf('{', start), '{', '}');
+            var src = ExtractBalanced(html, html.IndexOf('{', start), '{', '}');
             if (string.IsNullOrEmpty(src)) { return null; }
 
             var hls = MatchUrl(src, "hls");
@@ -380,7 +380,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             var start = block.IndexOf("audio:", StringComparison.Ordinal);
             if (start < 0) { return null; }
 
-            var obj = LordFilmCdnProvider.ExtractBalanced(block, block.IndexOf('{', start), '{', '}');
+            var obj = ExtractBalanced(block, block.IndexOf('{', start), '{', '}');
             if (string.IsNullOrEmpty(obj)) { return null; }
 
             try {
@@ -394,7 +394,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             var start = block.IndexOf("cc:", StringComparison.Ordinal);
             if (start < 0) { return null; }
 
-            var arr = LordFilmCdnProvider.ExtractBalanced(block, block.IndexOf('[', start), '[', ']');
+            var arr = ExtractBalanced(block, block.IndexOf('[', start), '[', ']');
             if (string.IsNullOrEmpty(arr)) { return null; }
 
             try {
@@ -402,6 +402,36 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             } catch (JsonException) {
                 return null;
             }
+        }
+
+        // extracts the balanced {..}/[..] block starting at start, string-literal aware
+        // (moved here from the removed lordfilm provider)
+        internal static string? ExtractBalanced(string text, int start, char open, char close) {
+            if (string.IsNullOrEmpty(text) || start < 0 || start >= text.Length || text[start] != open) { return null; }
+
+            var depth = 0;
+            var inString = false;
+            var escape = false;
+
+            for (var i = start; i < text.Length; i++) {
+                var c = text[i];
+
+                if (inString) {
+                    if (escape) { escape = false; }
+                    else if (c == '\\') { escape = true; }
+                    else if (c == '"') { inString = false; }
+                    continue;
+                }
+
+                if (c == '"') { inString = true; }
+                else if (c == open) { depth++; }
+                else if (c == close) {
+                    depth--;
+                    if (depth == 0) { return text.Substring(start, i - start + 1); }
+                }
+            }
+
+            return null;
         }
 
         static string? Clean(string? str) {

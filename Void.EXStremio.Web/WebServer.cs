@@ -14,7 +14,6 @@ using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.Lift;
-using Void.EXStremio.Web.Providers.Media.LordFilm;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 using Void.EXStremio.Web.Services;
 
@@ -173,23 +172,9 @@ namespace Void.EXStremio.Web {
                 httpClient.Timeout = TimeSpan.FromSeconds(45);
             });
 
-            // lordfilm serves pages behind a get_jhash js challenge with mirror redirects -
-            // the provider's session follows redirects and cookies hop by hop, so the handler
-            // must not do it automatically. the challenge only accepts chrome uas, so the
-            // baseline firefox one is replaced (removed first, else it is sent twice)
-            const string chromeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-            serviceCollection.AddHttpClient(nameof(LordFilmCdnProvider)).ConfigureHttpClient(httpClient => {
-                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
-                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
-            }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler {
-                AllowAutoRedirect = false,
-                UseCookies = false,
-                AutomaticDecompression = DecompressionMethods.All,
-                ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-            });
-
             // videohub's plapi 403s non-browser uas and its vk cdn edge 400s the firefox
             // baseline, so the provider gets a chrome client of its own
+            const string chromeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
             serviceCollection.AddHttpClient(nameof(VideoHubCdnProvider)).ConfigureHttpClient(httpClient => {
                 httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
