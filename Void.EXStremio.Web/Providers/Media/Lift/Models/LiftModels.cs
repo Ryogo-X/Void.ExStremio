@@ -25,6 +25,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift.Models {
     class LiftMovie {
         public string? Hls { get; set; }
         public string? Dash { get; set; }
+        public string? Title { get; set; }
         public LiftAudio? Audio { get; set; }
         public LiftCc[]? Cc { get; set; }
 

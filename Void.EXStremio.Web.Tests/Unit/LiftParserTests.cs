@@ -84,6 +84,8 @@ namespace Void.EXStremio.Web.Tests.Unit {
             Assert.Contains("master.m3u8", movie.Hls);
             // dasha is preferred over dash
             Assert.Contains("DVVYEBD2", movie.Dash);
+            // the makePlayer block's title is the fallback when meta carries no name
+            Assert.Equal("Матрица", movie.Title);
             Assert.Equal(["Рус. Дублированный", "Eng.Original"], movie.AudioNames!);
             Assert.NotNull(movie.Cc);
             Assert.Equal(2, movie.Cc!.Length);
@@ -95,6 +97,33 @@ namespace Void.EXStremio.Web.Tests.Unit {
             var embed = await LiftCdnProvider.ParseEmbedAsync("<html><body>nothing here</body></html>");
 
             Assert.Null(embed);
+        }
+
+        [Fact]
+        public async Task SelectEpisode_MissingSeason_ReturnsNull() {
+            var embed = await LiftCdnProvider.ParseEmbedAsync(SerialFixture);
+            Assert.NotNull(embed?.Seasons);
+
+            // videohub semantics: a season the embed doesn't carry yields nothing, no fallback
+            Assert.Null(LiftCdnProvider.SelectEpisode(embed.Seasons!, season: 5, episode: null));
+        }
+
+        [Fact]
+        public async Task SelectEpisode_MissingEpisode_ReturnsNull() {
+            var embed = await LiftCdnProvider.ParseEmbedAsync(SerialFixture);
+
+            Assert.Null(LiftCdnProvider.SelectEpisode(embed!.Seasons!, season: 1, episode: 99));
+        }
+
+        [Fact]
+        public async Task SelectEpisode_NoRequest_PicksFirstSeasonFirstEpisode() {
+            var embed = await LiftCdnProvider.ParseEmbedAsync(SerialFixture);
+            var selection = LiftCdnProvider.SelectEpisode(embed!.Seasons!, null, null);
+
+            // the fixture lists season 2 first - selection must still pick season 1 episode 1
+            Assert.NotNull(selection);
+            Assert.Equal(1, selection.Value.SeasonNumber);
+            Assert.Equal("1", selection.Value.Episode.Episode);
         }
 
         [Fact]

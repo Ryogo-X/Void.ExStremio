@@ -60,10 +60,13 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             var cachedStreams = cache.Get<MediaStream[]>(ckStreams);
             if (cachedStreams != null) { return cachedStreams; }
 
-            var embed = await GetEmbedAsync(id, cancellationToken);
+            var (embed, catalogMiss) = await FetchEmbedAsync(id, cancellationToken);
             if (embed == null) {
-                // negative cache - the catalog doesn't carry the title; avoid hammering the api
-                cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
+                // only a confirmed 404 negative-caches; transient failures (5xx, unparseable
+                // page) must retry on the next request, like videohub's empty-catalog handling
+                if (catalogMiss) {
+                    cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
+                }
                 return [];
             }
 
@@ -72,31 +75,24 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             string? title;
             string[]? audioNames;
             LiftCc[]? cc;
-            int seasonNumber = 0;
 
             if (embed.Movie != null && !season.HasValue) {
                 masterUrl = embed.Movie.Hls;
-                title = meta?.Name;
+                title = meta?.Name ?? embed.Movie.Title;
                 audioNames = embed.Movie.AudioNames;
                 cc = embed.Movie.Cc;
             } else {
                 var seasons = embed.Seasons;
                 if (seasons == null || seasons.Length == 0) { return []; }
 
-                // the parser sorts seasons ascending; a serial requested without season gets
-                // the first season, without episode its first episode
-                seasonNumber = season ?? seasons[0].Season;
-                var seasonItem = seasons.FirstOrDefault(x => x.Season == seasonNumber) ?? seasons[0];
-                episodeItem = seasonItem.Episodes?.FirstOrDefault(x => episode.HasValue && int.TryParse(x.Episode, out var ep) && ep == episode.Value);
-                if (episodeItem == null && !episode.HasValue) {
-                    episodeItem = seasonItem.Episodes?.FirstOrDefault();
-                }
-                if (episodeItem == null) { return []; }
+                var selection = SelectEpisode(seasons, season, episode);
+                if (selection == null) { return []; }
+                var (seasonNumber, episodeItem2) = selection.Value;
 
-                masterUrl = episodeItem.Hls;
-                title = $"S{seasonNumber} E{episodeItem.Episode}";
-                audioNames = episodeItem.AudioNames;
-                cc = episodeItem.Cc;
+                masterUrl = episodeItem2.Hls;
+                title = $"S{seasonNumber} E{episodeItem2.Episode}";
+                audioNames = episodeItem2.AudioNames;
+                cc = episodeItem2.Cc;
             }
 
             if (string.IsNullOrWhiteSpace(masterUrl)) { return []; }
@@ -124,8 +120,9 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
 
         // the embed answers 404 with an error page for unknown titles; zenithjs serves chrome
         // uas only, so the named client carries one, and the referer of the consumer site is
-        // required per request
-        async Task<LiftEmbed?> GetEmbedAsync(string id, CancellationToken cancellationToken) {
+        // required per request. catalogMiss marks a confirmed 404 (negative-cacheable) apart
+        // from transient failures
+        async Task<(LiftEmbed? Embed, bool CatalogMiss)> FetchEmbedAsync(string id, CancellationToken cancellationToken) {
             var path = id.StartsWith(kpPrefix)
                 ? $"/embed/kp/{id.Substring(kpPrefix.Length)}"
                 : $"/embed/imdb/{Uri.EscapeDataString(id)}";
@@ -138,7 +135,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
             using var response = await client.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) {
                 logger.LogWarning("Lift: embed for {Id} answered {StatusCode}", id, response.StatusCode);
-                return null;
+                return (null, response.StatusCode == HttpStatusCode.NotFound);
             }
 
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -147,7 +144,7 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
                 logger.LogWarning("Lift: embed for {Id} has no sources", id);
             }
 
-            return embed;
+            return (embed, false);
         }
 
         // the hls master is a multi-quality playlist - its highest RESOLUTION is the stream's
@@ -233,10 +230,32 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
 
             if (html.Contains("source:", StringComparison.Ordinal)) {
                 var movie = await ParseSourceAsync(html);
-                return movie != null ? new LiftEmbed() { Movie = movie } : null;
+                if (movie == null) { return null; }
+
+                // the makePlayer block carries the title next to source: - use it as a
+                // fallback when meta has no name
+                var title = Regex.Match(html, "title:\\s*\"(?<t>[^\"]+)\"");
+                if (title.Success) { movie.Title = title.Groups["t"].Value; }
+
+                return new LiftEmbed() { Movie = movie };
             }
 
             return null;
+        }
+
+        // mirrors videohub's selection: a requested season/episode the embed doesn't carry
+        // yields nothing (no cross-season fallback - that would mislabel the stream);
+        // without a request the first season's first episode wins (seasons are sorted asc)
+        internal static (int SeasonNumber, LiftEpisode Episode)? SelectEpisode(LiftSeason[] seasons, int? season, int? episode) {
+            var seasonNumber = season ?? seasons[0].Season;
+            var seasonItem = seasons.FirstOrDefault(x => x.Season == seasonNumber);
+            if (seasonItem == null) { return null; }
+
+            var episodeItem = episode.HasValue
+                ? seasonItem.Episodes?.FirstOrDefault(x => int.TryParse(x.Episode, out var n) && n == episode.Value)
+                : seasonItem.Episodes?.FirstOrDefault();
+
+            return episodeItem != null ? (seasonNumber, episodeItem) : null;
         }
 
         // the seasons array is valid json (quoted keys) - deserialize it, then sort seasons

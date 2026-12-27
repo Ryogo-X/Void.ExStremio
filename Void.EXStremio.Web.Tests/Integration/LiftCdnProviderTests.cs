@@ -84,6 +84,16 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
+        public async Task GetStreams_Series_MissingSeason_ReturnsEmpty() {
+            var provider = CreateProvider();
+            // friersen carries seasons 1-2 only - a requested season 5 must yield nothing
+            // (videohub semantics: no fallback to another season, which would mislabel)
+            var streams = await provider.GetStreams("kp5401195", season: 5);
+
+            Assert.Empty(streams);
+        }
+
+        [Fact]
         public async Task GetStreams_TitleNotInCatalog_ReturnsEmpty() {
             var provider = CreateProvider();
             // the live api answers 404 with an error page for unknown ids
