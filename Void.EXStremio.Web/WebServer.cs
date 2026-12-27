@@ -14,6 +14,7 @@ using Void.EXStremio.Web.Providers;
 using Void.EXStremio.Web.Providers.Catalog;
 using Void.EXStremio.Web.Providers.Media;
 using Void.EXStremio.Web.Providers.Media.Alloha;
+using Void.EXStremio.Web.Providers.Media.Kinogo;
 using Void.EXStremio.Web.Providers.Media.Lift;
 using Void.EXStremio.Web.Providers.Media.VideoHub;
 using Void.EXStremio.Web.Services;
@@ -193,6 +194,16 @@ namespace Void.EXStremio.Web {
                 httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
                 httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
                 httpClient.Timeout = TimeSpan.FromSeconds(45);
+            });
+
+            // kinogo's dle search + cinemar embed serve chrome uas fine; the named client keeps
+            // the baseline consistent with the other rus cdn providers. kinogo.luxury's cloudflare
+            // 403s the .net http/2 fingerprint (http/1.1 passes), so pin the version
+            serviceCollection.AddHttpClient(nameof(KinogoCdnProvider)).ConfigureHttpClient(httpClient => {
+                httpClient.DefaultRequestHeaders.Remove(HeaderNames.UserAgent);
+                httpClient.DefaultRequestHeaders.Add(HeaderNames.UserAgent, chromeUserAgent);
+                httpClient.DefaultRequestVersion = new Version(1, 1);
+                httpClient.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
             });
 
             // proxy fetches cdn content (playlists/segments) - interkh rejects the firefox
