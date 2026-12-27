@@ -18,6 +18,9 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
     // emitted and playback goes through /stream/proxy like lordfilm's. Unknown titles answer
     // 404 with an error page - negative-cached like videohub's empty catalogs.
     class LiftCdnProvider : MediaProviderBase, IMediaProvider, IProxifiedMediaProvider {
+        // feature flag: emit the 1080p dash mpd alongside the hls master. off until the
+        // stremio playback 500 is root-caused (2026-12-27); the mpd rewrite path stays in place
+        internal static bool EnableDashStreams = false;
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
@@ -102,8 +105,9 @@ namespace Void.EXStremio.Web.Providers.Media.Lift {
                 var quality = await ProbeQualityAsync(masterUrl!, cancellationToken);
                 streams.Add(BuildStream(masterUrl!, title, audioNames, cc, quality));
             }
-            // the dash mpd carries the 1080p ladder the hls master lacks - emit it too
-            if (!string.IsNullOrWhiteSpace(dashUrl)) {
+            // the dash mpd carries the 1080p ladder the hls master lacks - emit it too,
+            // gated by the feature flag (disabled until the stremio playback 500 is root-caused)
+            if (EnableDashStreams && !string.IsNullOrWhiteSpace(dashUrl)) {
                 var dashQuality = await ProbeMpdQualityAsync(dashUrl!, cancellationToken);
                 streams.Add(BuildStream(dashUrl!, title, audioNames, cc, dashQuality));
             }

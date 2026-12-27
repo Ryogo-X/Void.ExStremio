@@ -47,9 +47,9 @@ namespace Void.EXStremio.Web.Tests.Integration {
             var streams = await provider.GetStreams("kp5401195", season: 1, episode: 1); // Frieren S1E1
 
             Assert.NotEmpty(streams);
-            // the hls master and the 1080p dash mpd are both emitted, both proxied
+            // dash flag is off - only the hls master is emitted
             Assert.Contains(streams, s => DecodeStreamUrl(s.Url).Contains("master.m3u8"));
-            Assert.Contains(streams, s => DecodeStreamUrl(s.Url).Contains(".mpd"));
+            Assert.DoesNotContain(streams, s => DecodeStreamUrl(s.Url).Contains(".mpd"));
             Assert.All(streams, s => {
                 var original = DecodeStreamUrl(s.Url);
                 Assert.StartsWith("https://", original);
@@ -58,7 +58,22 @@ namespace Void.EXStremio.Web.Tests.Integration {
                 Assert.Equal("lift", s.CdnName);
                 Assert.Equal("S1 E1", s.Title);
             });
-            Assert.Contains(streams, s => s.Quality == 1080);
+            Assert.True(streams[0].Quality > 0, $"expected a probed quality, got {streams[0].Quality}");
+        }
+
+        [Fact]
+        public async Task GetStreams_DashFlagOn_EmitsMpdWith1080Quality() {
+            LiftCdnProvider.EnableDashStreams = true;
+            try {
+                var provider = CreateProvider();
+                var streams = await provider.GetStreams("kp5401195", season: 1, episode: 1);
+
+                Assert.Contains(streams, s => DecodeStreamUrl(s.Url).Contains("master.m3u8"));
+                Assert.Contains(streams, s => DecodeStreamUrl(s.Url).Contains(".mpd"));
+                Assert.Contains(streams, s => s.Quality == 1080);
+            } finally {
+                LiftCdnProvider.EnableDashStreams = false;
+            }
         }
 
         [Fact]
