@@ -109,33 +109,56 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
-            AllohaSession session;
-            try {
-                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
-            } catch (Exception ex) {
-                logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
-                return [];
-            }
+            // mint + validate: individual userplay/play-revers edge nodes fail token_decrypt (403)
+            // for a given title while sibling nodes serve it fine, and node health rotates over time.
+            // probe each track's master across all qualities and both primary/fallback urls, and
+            // re-mint until at least one track resolves on a working node.
+            AllohaSession session = null!;
+            var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
+            for (var round = 0; round < 3; round++) {
+                try {
+                    session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+                } catch (Exception ex) {
+                    logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
+                    return [];
+                }
+                if (session.HlsSource == null || session.HlsSource.Length == 0) { continue; }
 
-            if (session.HlsSource == null || session.HlsSource.Length == 0) { return []; }
+                working = [];
+                foreach (var track in session.HlsSource) {
+                    if (track.Quality == null || track.Quality.Count == 0) { continue; }
+                    // try each quality level (highest first), and for each quality try both the
+                    // primary (userplay) and fallback (play-revers) urls - a broken primary node
+                    // may have a working fallback, and lower qualities may route to different nodes
+                    var sortedKeys = track.Quality.Keys
+                        .OrderByDescending(k => int.TryParse(k, out var h) ? h : 0)
+                        .ToList();
+                    bool resolved = false;
+                    foreach (var key in sortedKeys) {
+                        if (resolved) { break; }
+                        var quality = int.TryParse(key, out var q) ? q : 0;
+                        var masterRaw = track.Quality[key]!;
+                        var urls = masterRaw.Contains(" or ", StringComparison.Ordinal)
+                            ? masterRaw.Split(" or ").Select(u => u.Trim()).Where(u => !string.IsNullOrWhiteSpace(u)).ToList()
+                            : new List<string> { masterRaw.Trim() };
+                        foreach (var masterUrl in urls) {
+                            if (await ProbeMasterAsync(masterUrl, session)) {
+                                working.Add((track, masterUrl, quality));
+                                resolved = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (working.Count > 0) { break; }
+                if (round < 2) { await Task.Delay(400, cancellationToken); }
+            }
 
             // movies: one stream per voice-over at its top quality. the master uri is the session-
             // signed userplay master; GetMedia rewrites its variants/segments back through /stream/play
             var streams = new List<MediaStream>();
-            foreach (var track in session.HlsSource) {
-                if (track.Quality == null || track.Quality.Count == 0) { continue; }
-                var topKey = track.Quality.Keys
-                    .OrderByDescending(k => int.TryParse(k, out var h) ? h : 0)
-                    .First();
-                var quality = int.TryParse(topKey, out var q) ? q : 0;
-                // the quality value is a "primary or fallback" pair - take the primary (userplay)
-                var masterRaw = track.Quality[topKey]!;
-                var masterUrl = masterRaw.Contains(" or ", StringComparison.Ordinal)
-                    ? masterRaw.Split(" or ")[0].Trim()
-                    : masterRaw.Trim();
-                if (string.IsNullOrWhiteSpace(masterUrl)) { continue; }
+            foreach (var (track, masterUrl, quality) in working) {
                 logger.LogInformation("Alloha: master for track {Label} -> {Master}", track.Label, masterUrl);
-
                 sessions[masterUrl] = session;
                 // the /stream/play route binds format+quality as required query params
                 var encodedMaster = Uri.EscapeDataString(Convert.ToBase64String(Encoding.UTF8.GetBytes(masterUrl)));
@@ -224,14 +247,18 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 candidates.Add((pageUrl, origin, token));
             }
             candidates.Add(($"{playerHost}/?token_movie={tokenMovie}&token={embedToken}&block=US,RU,SG,NL,IN,EE,CA", playerHost, embedToken));
+            // ability.standoffyc.com is another rotating player node - adding it as a third candidate
+            // increases the chance of landing on a /bnsi node whose CDN assignment has working masters
+            candidates.Add(("https://ability.standoffyc.com/?token_movie=" + tokenMovie + "&token=" + embedToken + "&block=US,RU,SG,NL,IN,EE,CA", "https://ability.standoffyc.com", embedToken));
 
-            // the edge fleet round-robins, so retry the candidate list a few times
-            for (var round = 0; round < 3; round++) {
+            // the edge fleet round-robins and rotates health fast — be aggressive: 5 rounds × 3
+            // candidates, 500ms between rounds, so we get ~15 /bnsi shots at a working node
+            for (var round = 0; round < 5; round++) {
                 foreach (var (pageUrl, origin, token) in candidates) {
                     var session = await MintOnAsync(pageUrl, origin, token, tokenMovie, cancellationToken);
                     if (session != null) { return session; }
                 }
-                if (round < 2) { await Task.Delay(300, cancellationToken); }
+                if (round < 4) { await Task.Delay(500, cancellationToken); }
             }
             throw new InvalidOperationException("Alloha: /bnsi never answered 200");
         }
@@ -406,6 +433,35 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 var idx = pair.IndexOf('=');
                 if (idx <= 0) { continue; }
                 yield return (Uri.UnescapeDataString(pair[..idx]), Uri.UnescapeDataString(pair[(idx + 1)..]));
+            }
+        }
+
+        // probe a master uri with the session's cdn headers; 200 means the node decrypts the signed
+        // token (a 403 with x-vd: token_decrypt means this edge node is broken for this title)
+        async Task<bool> ProbeMasterAsync(string masterUrl, AllohaSession session) {
+            try {
+                var headers = new Dictionary<string, string> {
+                    ["origin"] = session.PlayerOrigin ?? "",
+                    ["referer"] = session.Referer ?? "",
+                    ["authorizations"] = session.Authorizations ?? "",
+                    ["accepts-controls"] = session.AcceptsControls ?? "",
+                    ["user-agent"] = userAgent,
+                    ["sec-fetch-site"] = "cross-site",
+                    ["sec-fetch-mode"] = "cors",
+                    ["sec-fetch-dest"] = "empty",
+                    ["sec-ch-ua"] = secChUa,
+                    ["sec-ch-ua-mobile"] = "?0",
+                    ["sec-ch-ua-platform"] = "\"Windows\"",
+                    ["accept"] = docAccept,
+                    ["accept-language"] = "ru-RU",
+                };
+                if (!string.IsNullOrWhiteSpace(session.BorthHex)) {
+                    headers["borth"] = BuildBorthFromViewporti(session.BorthHex, session.Viewporti ?? "");
+                }
+                var (status, _) = CurlImpersonateClient.Request(masterUrl, headers, null, 20);
+                return status == 200;
+            } catch (HttpRequestException) {
+                return false;
             }
         }
 

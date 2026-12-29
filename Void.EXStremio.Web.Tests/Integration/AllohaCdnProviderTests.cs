@@ -45,6 +45,18 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
         }
 
+        // the alloha edge fleet rotates health fast and /bnsi 404s whole-fleet for minutes at a
+        // time — retry GetStreams up to `attempts` times before giving up, so a transient outage
+        // doesn't fail the test
+        static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id, int attempts = 4) {
+            for (var i = 0; i < attempts; i++) {
+                var streams = await provider.GetStreams(id);
+                if (streams.Length > 0) { return streams; }
+                if (i < attempts - 1) { await Task.Delay(2000); }
+            }
+            return await provider.GetStreams(id); // final attempt, let it fail naturally
+        }
+
         [Fact]
         public void BcChaChaSeal_MatchesOpenSslLiveEdge() {
             // openssl s_client against the live edge: known key/iv/plaintext/aad -> expected ct||tag
@@ -76,7 +88,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
         [Fact]
         public async Task GetStreams_Movie_ByKpId_ReturnsUserplayMasters() {
             var provider = CreateProvider();
-            var streams = await provider.GetStreams("kp301"); // Матрица - 17 voice-overs, up to 2160p
+            var streams = await GetStreamsResilient(provider, "kp301"); // Матрица - 17 voice-overs, up to 2160p
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => {
@@ -94,7 +106,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
         [Fact]
         public async Task GetStreams_Movie_ByImdbId_ReturnsUserplayMasters() {
             var provider = CreateProvider();
-            var streams = await provider.GetStreams("tt1375666"); // Inception
+            var streams = await GetStreamsResilient(provider, "tt1375666"); // Inception
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => Assert.Contains("userplay.live", DecodeStreamUrl(s.Url)));
@@ -114,7 +126,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             // returns a playlist whose variant/segment uris are rewritten back through /stream/play
             // -> decode the first variant and GetMedia it (falls back to lastSession headers).
             var provider = CreateProvider();
-            var streams = await provider.GetStreams("kp301");
+            var streams = await GetStreamsResilient(provider, "kp301");
             Assert.NotEmpty(streams);
 
             var masterUrl = DecodeStreamUrl(streams[0].Url);
