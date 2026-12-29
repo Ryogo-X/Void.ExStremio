@@ -1,13 +1,18 @@
+using System.IO;
+using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Alloha;
+using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Tests.Integration {
-    // Integration tests: mint a real alloha session through the headless-edge player page
-    // (api.alloha.tv catalog -> token_movie -> /bnsi hls ladder) and assert the emitted
-    // stream urls. The mint costs a browser page load per test, so keep the cases lean.
+    // Integration tests: mint a real alloha session over pure http (api.alloha.tv catalog ->
+    // token_movie -> player page viewporti/actId -> /bnsi hls ladder) and assert the emitted
+    // stream urls. The mint retries the round-robining edge fleet, so keep the cases lean.
     public class AllohaCdnProviderTests {
         static readonly IHttpClientFactory httpClientFactory = CreateHttpClientFactory();
 
@@ -19,7 +24,16 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         AllohaCdnProvider CreateProvider() {
             var cache = new MemoryCache(new MemoryCacheOptions());
-            return new AllohaCdnProvider(httpClientFactory, cache, NullLogger<AllohaCdnProvider>.Instance);
+            return new AllohaCdnProvider(httpClientFactory, cache, new FileLogger());
+        }
+
+        class FileLogger : Microsoft.Extensions.Logging.ILogger<AllohaCdnProvider> {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+            public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+                System.IO.File.AppendAllText(@"C:\Users\Ryogo\AppData\Local\Temp\opencode\alloha-test.log",
+                    $"[{level}] {formatter(state, exception)}{(exception == null ? "" : "\n" + exception)}\n");
+            }
         }
 
         static string DecodeStreamUrl(string? url) {
@@ -28,7 +42,26 @@ namespace Void.EXStremio.Web.Tests.Integration {
             var encoded = url!.Substring(prefix.Length);
             var question = encoded.IndexOf('?');
             if (question >= 0) { encoded = encoded.Substring(0, question); }
-            return Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+            return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
+        }
+
+        [Fact]
+        public void BcChaChaSeal_MatchesOpenSslLiveEdge() {
+            // openssl s_client against the live edge: known key/iv/plaintext/aad -> expected ct||tag
+            var cKey = Convert.FromHexString("04B03256F670875EC2A9228CF5D280BFBF597E639C1A708E9971D24A27A92086");
+            var cIv = Convert.FromHexString("5BD4D59C53891525BC1E10BC");
+            var plain = Convert.FromHexString("1400000C3ED6CA97306E584AD36F8C25");
+            var aad = Convert.FromHexString("00000000000000001603030010");
+            var expected = Convert.FromHexString("F105CEF6B66973C8A988AB9C953B93724262EFD67B7DC689F04E52AB540CD05F");
+            var c = new Org.BouncyCastle.Crypto.Modes.ChaCha20Poly1305();
+            c.Init(true, new Org.BouncyCastle.Crypto.Parameters.ParametersWithIV(
+                new Org.BouncyCastle.Crypto.Parameters.KeyParameter(cKey), cIv));
+            c.ProcessAadBytes(aad, 0, aad.Length);
+            var outBuf = new byte[plain.Length + 16];
+            int n = c.ProcessBytes(plain, 0, plain.Length, outBuf, 0);
+            n += c.DoFinal(outBuf, n);
+            var got = outBuf.AsSpan(0, n).ToArray();
+            Assert.Equal(expected, got);
         }
 
         [Fact]
@@ -74,5 +107,37 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
             Assert.Empty(streams);
         }
+
+        [Fact]
+        public async Task GetMedia_Master_ReturnsRewrittenPlaylist_ThenVariantFetches() {
+            // full chain beyond the mint: GetStreams -> decode the master uri -> GetMedia(master)
+            // returns a playlist whose variant/segment uris are rewritten back through /stream/play
+            // -> decode the first variant and GetMedia it (falls back to lastSession headers).
+            var provider = CreateProvider();
+            var streams = await provider.GetStreams("kp301");
+            Assert.NotEmpty(streams);
+
+            var masterUrl = DecodeStreamUrl(streams[0].Url);
+            var masterLink = new MediaLink(new Uri(masterUrl), "alloha", MediaFormatType.HLS, "0");
+            Assert.True(provider.CanGetMedia(masterLink));
+
+            var masterSource = await provider.GetMedia(masterLink);
+            Assert.IsType<PlaylistMediaSource>(masterSource);
+            var playlist = Encoding.UTF8.GetString(((PlaylistMediaSource)masterSource).Content);
+            Assert.Contains("#EXTM3U", playlist);
+            // every variant/segment uri must be rewritten back through /stream/play
+            Assert.Matches("/stream/play/[A-Za-z0-9%]+", playlist);
+
+            // decode the first rewritten variant and fetch it through GetMedia (lastSession fallback)
+            var variantMatch = Regex.Match(playlist, "/stream/play/([^?\\s\"']+)\\?");
+            Assert.True(variantMatch.Success, "playlist had no rewritten variant uri");
+            var variantUrl = Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(variantMatch.Groups[1].Value)));
+            Assert.StartsWith("https://", variantUrl);
+
+            var variantLink = new MediaLink(new Uri(variantUrl), "alloha", MediaFormatType.HLS, "0");
+            var variantSource = await provider.GetMedia(variantLink);
+            Assert.NotNull(variantSource);
+        }
+
     }
 }
