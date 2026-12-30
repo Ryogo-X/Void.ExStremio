@@ -343,48 +343,45 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return new PlayerParams(vp, rf, ld, ac, html);
         }
 
-        // mint sequence per attempt: GET the player page, parse params, then exactly ONE /bnsi per
-        // loadId - the loadId is one-shot (verified live: first /bnsi per loadId answers 200, every
-        // repeat with the same loadId 404s), so a retry must re-GET the page for a fresh loadId
-        // rather than re-firing the dead one
+        // probe-then-fire: the node answers 200 or 404 on identical requests depending on the
+        // instant, so we never fire the real /bnsi blind. each cycle: GET the page (fresh one-shot
+        // loadId), fire a throwaway /bnsi probe on it. only when the probe answers 200 - proving the
+        // node is live at this instant - do we GET a fresh page and fire the real /bnsi on a fresh
+        // loadId. the first real shot therefore lands only after a confirmed-200 probe, which is the
+        // deterministic path to a first-try mint. a probe 404 means the node is down: delay and
+        // re-probe. the loadId is one-shot, so every shot uses a fresh page GET.
         async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
-            for (var attempt = 0; attempt < mintMaxAttempts; attempt++) {
-                // spaced retries: the node flips 200/404 on identical requests within tens of
-                // seconds, so each attempt re-GETs the page (fresh one-shot loadId) after a delay
-                if (attempt > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
+            for (var cycle = 0; cycle < mintMaxAttempts; cycle++) {
+                if (cycle > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
 
-                string html;
-                try {
-                    var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
-                    if (page.Status < 200 || page.Status >= 300) {
-                        logger.LogInformation("Alloha: page GET -> {Status} ({Origin}) attempt {Attempt}", page.Status, origin, attempt);
-                        continue;
-                    }
-                    html = Encoding.UTF8.GetString(page.Body);
-                } catch (HttpRequestException ex) {
-                    logger.LogWarning(ex, "Alloha: page GET failed for {Origin} attempt {Attempt}", origin, attempt);
-                    continue;
-                }
-
-                var cap = ParsePlayerPage(html);
-                if (cap == null) {
-                    logger.LogInformation("Alloha: page params missing for {Origin} (len {Len}) attempt {Attempt}", origin, html.Length, attempt);
-                    continue;
-                }
-                logger.LogInformation("Alloha: attempt {Attempt} parsed vp={VpLen} ref={Ref} lid={Lid} act={Act}", attempt, cap.Viewporti.Length, cap.Ref, cap.Lid, cap.ActId);
+                // probe page GET -> fresh loadId
+                PlayerParams? probeCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "probe");
+                if (probeCap == null) { continue; }
 
                 var fpHex = ResolveFpHex(origin);
-                var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
-
-                // no /stat: proven unnecessary (interleaved stat/no-stat on the same host answered
-                // 200x10 both arms). the browser's player sends it as a link-list prefetch; we go
-                // straight to the one-shot /bnsi
-                var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
+                var probeBorth = BuildBorthFromViewporti(fpHex, probeCap.Viewporti);
+                var probeBody = $"token={token}&av1=true&autoplay=0&_ref={probeCap.Ref}&lid={probeCap.Lid}&audio=&subtitle=";
+                int probeStatus;
                 try {
-                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
-                    logger.LogInformation("Alloha: http /bnsi attempt {Attempt} -> {Status} ({Origin})", attempt, response.Status, origin);
+                    var probe = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{probeCap.ActId}", XhrHeaders(origin, pageUrl, probeBorth), probeBody);
+                    probeStatus = probe.Status;
+                    logger.LogInformation("Alloha: probe /bnsi cycle {Cycle} -> {Status} ({Origin})", cycle, probeStatus, origin);
+                } catch (HttpRequestException) {
+                    continue;
+                }
+                if (probeStatus < 200 || probeStatus >= 300) { continue; }
+
+                // node confirmed live at this instant -> fresh page GET, real /bnsi on a fresh loadId
+                PlayerParams? realCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "real");
+                if (realCap == null) { continue; }
+
+                var realBorth = BuildBorthFromViewporti(fpHex, realCap.Viewporti);
+                var realBody = $"token={token}&av1=true&autoplay=0&_ref={realCap.Ref}&lid={realCap.Lid}&audio=&subtitle=";
+                try {
+                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{realCap.ActId}", XhrHeaders(origin, pageUrl, realBorth), realBody);
+                    logger.LogInformation("Alloha: real /bnsi cycle {Cycle} -> {Status} ({Origin})", cycle, response.Status, origin);
                     if (response.Status >= 200 && response.Status < 300) {
                         var bnsiJson = Encoding.UTF8.GetString(response.Body);
                         AllohaBnsi? bnsi;
@@ -394,11 +391,11 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                             return null;
                         }
                         if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
-                            logger.LogInformation("Alloha: /bnsi 200 but empty ladder ({Origin}) attempt {Attempt}", origin, attempt);
+                            logger.LogInformation("Alloha: real /bnsi 200 but empty ladder ({Origin}) cycle {Cycle}", origin, cycle);
                             continue;
                         }
 
-                        var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
+                        var bearer = await ExtractBearerBlobAsync(realCap.PageHtml, origin, pageUrl, cancellationToken);
                         if (string.IsNullOrWhiteSpace(bearer)) {
                             logger.LogWarning("Alloha: bearer blob extraction failed for {Origin} - cdn fetches will 403 without it", origin);
                         }
@@ -409,17 +406,38 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                             Referer = pageUrl,
                             PlayerOrigin = origin,
                             BorthHex = fpHex,
-                            Viewporti = cap.Viewporti
+                            Viewporti = realCap.Viewporti
                         };
                         lastSession = session;
                         return session;
                     }
                 } catch (HttpRequestException ex) {
-                    logger.LogWarning(ex, "Alloha: http /bnsi failed for {Origin}", origin);
+                    logger.LogWarning(ex, "Alloha: real /bnsi failed for {Origin}", origin);
                 }
-                // /bnsi 404'd on this loadId - next attempt re-GETs the page for a fresh one
             }
             return null;
+        }
+
+        // GET the player page and parse viewporti/refToken/loadId/actId; null on a non-2xx, a
+        // request failure, or a stub page missing params
+        async Task<PlayerParams?> FetchPageAsync(string pageUrl, string origin, string referer, CancellationToken cancellationToken, int cycle, string phase) {
+            string html;
+            try {
+                var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
+                if (page.Status < 200 || page.Status >= 300) {
+                    logger.LogInformation("Alloha: {Phase} page GET -> {Status} ({Origin}) cycle {Cycle}", phase, page.Status, origin, cycle);
+                    return null;
+                }
+                html = Encoding.UTF8.GetString(page.Body);
+            } catch (HttpRequestException ex) {
+                logger.LogWarning(ex, "Alloha: {Phase} page GET failed for {Origin} cycle {Cycle}", phase, origin, cycle);
+                return null;
+            }
+            var cap = ParsePlayerPage(html);
+            if (cap == null) {
+                logger.LogInformation("Alloha: {Phase} page params missing for {Origin} (len {Len}) cycle {Cycle}", phase, origin, html.Length, cycle);
+            }
+            return cap;
         }
 
         static string RandomNumberGeneratorHexString(int bytes) {
