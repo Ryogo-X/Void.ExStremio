@@ -171,7 +171,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
-                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, season, episode, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                 return [];
@@ -288,7 +288,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // viewporti/refToken/loadId/actId, then fire the one-shot /bnsi with the viewporti-derived
         // borth and same-origin sec-fetch headers. the loadId is one-shot, so every shot uses a
         // fresh page GET.
-        async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, CancellationToken cancellationToken) {
+        async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, int? season, int? episode, CancellationToken cancellationToken) {
             if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
             }
@@ -310,7 +310,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
             foreach (var (origin, candToken) in candidates) {
                 var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}";
-                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, cancellationToken);
+                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, season, episode, cancellationToken);
                 if (session != null) { return session; }
             }
             throw new InvalidOperationException("Alloha: /bnsi never answered 200 on any candidate node");
@@ -347,7 +347,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             ["content-type"] = xhrContentType,
         };
 
-        record PlayerParams(string Viewporti, string Ref, string Lid, string ActId, string PageHtml);
+        // SerialActs maps (season, episode) -> the best act id for that episode, parsed from the
+        // player page's fileList JSON ("all": {season: {episode: {translationId: {id, uhd, id_quality}}}}).
+        // best = highest uhd, then highest id_quality. empty for movies.
+        record PlayerParams(string Viewporti, string Ref, string Lid, string ActId, string PageHtml, Dictionary<(int Season, int Episode), int> SerialActs);
 
         static PlayerParams? ParsePlayerPage(string html) {
             var vp = Regex.Match(html, "name=[\"']viewporti[\"']\\s+content=[\"']([^\"']+)[\"']").Groups[1].Value;
@@ -357,7 +360,41 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             if (string.IsNullOrWhiteSpace(vp) || string.IsNullOrWhiteSpace(rf) || string.IsNullOrWhiteSpace(ld) || string.IsNullOrWhiteSpace(ac)) {
                 return null;
             }
-            return new PlayerParams(vp, rf, ld, ac, html);
+            var serialActs = ParseSerialActs(html);
+            return new PlayerParams(vp, rf, ld, ac, html, serialActs);
+        }
+
+        // the page carries `const fileList = JSON.parse('{...}')` with type/active/all. all is
+        // season -> episode -> translationId -> act object. pick the best act per (season, episode).
+        internal static Dictionary<(int Season, int Episode), int> ParseSerialActs(string html) {
+            var map = new Dictionary<(int Season, int Episode), int>();
+            var m = Regex.Match(html, "JSON\\.parse\\('(\\{.*?\\})'\\)", RegexOptions.Singleline);
+            if (!m.Success) { return map; }
+            try {
+                using var doc = JsonDocument.Parse(m.Groups[1].Value);
+                if (!doc.RootElement.TryGetProperty("all", out var all) || all.ValueKind != JsonValueKind.Object) { return map; }
+                foreach (var seasonProp in all.EnumerateObject()) {
+                    if (!int.TryParse(seasonProp.Name, out var season)) { continue; }
+                    if (seasonProp.Value.ValueKind != JsonValueKind.Object) { continue; }
+                    foreach (var epProp in seasonProp.Value.EnumerateObject()) {
+                        if (!int.TryParse(epProp.Name, out var episode)) { continue; }
+                        if (epProp.Value.ValueKind != JsonValueKind.Object) { continue; }
+                        int bestId = 0, bestUhd = -1, bestQuality = -1;
+                        foreach (var tProp in epProp.Value.EnumerateObject()) {
+                            var act = tProp.Value;
+                            if (act.ValueKind != JsonValueKind.Object || !act.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.Number) { continue; }
+                            var id = idProp.GetInt32();
+                            var uhd = act.TryGetProperty("uhd", out var u) && u.ValueKind == JsonValueKind.Number ? u.GetInt32() : 0;
+                            var quality = act.TryGetProperty("id_quality", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetInt32() : 0;
+                            if (uhd > bestUhd || (uhd == bestUhd && quality > bestQuality)) { bestUhd = uhd; bestQuality = quality; bestId = id; }
+                        }
+                        if (bestId > 0) { map[(season, episode)] = bestId; }
+                    }
+                }
+            } catch (JsonException) {
+                // a malformed fileList just means no episode selection - fall back to the active act
+            }
+            return map;
         }
 
         // direct fire per host, up to mintShotsPerHost attempts with no delay: GET the page (fresh
@@ -366,9 +403,8 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // page GET + fresh loadId, then move to the next candidate host. no probe: it only proved
         // the node was live a second ago, and the flip gap between probe and real shot made it
         // unreliable anyway - the real shot is the first shot.
-        const int mintShotsPerHost = 2;
 
-        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
+        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, int? season, int? episode, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
             var fpHex = ResolveFpHex(origin);
 
@@ -377,10 +413,18 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 var cap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, "mint");
                 if (cap == null) { return null; }
 
+                // series: pick the act for the requested season/episode from the page's fileList map;
+                // movies (or an unmapped episode): the page's active act
+                var actId = cap.ActId;
+                if (season.HasValue && episode.HasValue && cap.SerialActs.TryGetValue((season.Value, episode.Value), out var mappedAct)) {
+                    actId = mappedAct.ToString();
+                    logger.LogInformation("Alloha: series act {ActId} selected for season {Season} episode {Episode} ({Origin})", actId, season, episode, origin);
+                }
+
                 var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
                 var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
                 try {
-                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
+                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{actId}", XhrHeaders(origin, pageUrl, borth), body);
                     logger.LogInformation("Alloha: /bnsi shot {Shot} -> {Status} ({Origin})", shot, response.Status, origin);
                     if (response.Status < 200 || response.Status >= 300) { continue; }
 

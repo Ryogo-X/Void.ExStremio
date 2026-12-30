@@ -121,6 +121,31 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
+        public async Task GetStreams_Serial_ByImdbId_ReturnsUserplayMasters() {
+            // Game of Thrones - 8 seasons, the page carries a fileList season->episode->act map;
+            // the default mint uses the page's active act
+            var provider = SharedProvider;
+            var streams = await GetStreamsResilient(provider, "tt0944947");
+
+            Assert.NotEmpty(streams);
+            Assert.All(streams, s => Assert.Contains("userplay.live", DecodeStreamUrl(s.Url)));
+        }
+
+        [Fact]
+        public void ParseSerialActs_ExtractsBestActPerEpisode() {
+            // deterministic, no network: the page's fileList JSON maps season->episode->translation->act;
+            // ParseSerialActs picks the best act per (season, episode) by uhd then id_quality
+            var html = "const fileList = JSON.parse('{\"type\":\"serial\",\"active\":{\"id\":889443},\"all\":{\"1\":{\"10\":{\"t66\":{\"id\":882797,\"uhd\":1,\"id_quality\":1},\"t34\":{\"id\":883509,\"uhd\":0,\"id_quality\":2}},\"1\":{\"t66\":{\"id\":1477415,\"uhd\":1,\"id_quality\":7}}}}}')";
+            var map = AllohaCdnProvider.ParseSerialActs(html);
+
+            Assert.Equal(2, map.Count);
+            // ep 10: uhd=1/q=1 beats uhd=0/q=2
+            Assert.Equal(882797, map[(1, 10)]);
+            // ep 1: only one act
+            Assert.Equal(1477415, map[(1, 1)]);
+        }
+
+        [Fact]
         public async Task GetStreams_TitleNotInCatalog_ReturnsEmpty() {
             var provider = SharedProvider;
             var streams = await provider.GetStreams("tt9999999");
