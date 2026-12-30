@@ -21,6 +21,10 @@ namespace Void.EXStremio.Web.Tests.Integration {
     [Collection("AllohaSerial")]
     public class AllohaCdnProviderTests {
         static readonly IHttpClientFactory httpClientFactory = CreateHttpClientFactory();
+        // one shared provider across the serialized collection: kp301 is minted once (GetMedia and
+        // the kp test share the cache), halving the per-IP /bnsi burn that otherwise drains the
+        // window between back-to-back tests
+        static readonly AllohaCdnProvider SharedProvider = CreateProvider();
 
         static IHttpClientFactory CreateHttpClientFactory() {
             var services = new ServiceCollection();
@@ -28,7 +32,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return services.BuildServiceProvider().GetRequiredService<IHttpClientFactory>();
         }
 
-        AllohaCdnProvider CreateProvider() {
+        static AllohaCdnProvider CreateProvider() {
             var cache = new MemoryCache(new MemoryCacheOptions());
             return new AllohaCdnProvider(httpClientFactory, cache, new FileLogger());
         }
@@ -51,13 +55,12 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
         }
 
-        // the edge burns a per-IP /bnsi quota: after ~dozens of shots everything 404s until the
-        // window slides (minutes). the provider caches negatives for 1 min, so retries only help
-        // spaced beyond that — two attempts, 75s apart
+        // the edge burns a per-IP /bnsi quota with a ~2-3 min depletion window: back-to-back mints
+        // keep it exhausted. retry spaced 150s so a failed first attempt lands after the window slides
         static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id) {
             var streams = await provider.GetStreams(id);
             if (streams.Length > 0) { return streams; }
-            await Task.Delay(75_000);
+            await Task.Delay(150_000);
             return await provider.GetStreams(id);
         }
 
@@ -82,7 +85,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         [Fact]
         public void CanGetStreams_ImdbAndKpIds() {
-            var provider = CreateProvider();
+            var provider = SharedProvider;
 
             Assert.True(provider.CanGetStreams("tt1375666"));
             Assert.True(provider.CanGetStreams("kp301"));
@@ -91,7 +94,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         [Fact]
         public async Task GetStreams_Movie_ByKpId_ReturnsUserplayMasters() {
-            var provider = CreateProvider();
+            var provider = SharedProvider;
             var streams = await GetStreamsResilient(provider, "kp301"); // Матрица - 17 voice-overs, up to 2160p
 
             Assert.NotEmpty(streams);
@@ -109,7 +112,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         [Fact]
         public async Task GetStreams_Movie_ByImdbId_ReturnsUserplayMasters() {
-            var provider = CreateProvider();
+            var provider = SharedProvider;
             var streams = await GetStreamsResilient(provider, "tt1375666"); // Inception
 
             Assert.NotEmpty(streams);
@@ -118,7 +121,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
 
         [Fact]
         public async Task GetStreams_TitleNotInCatalog_ReturnsEmpty() {
-            var provider = CreateProvider();
+            var provider = SharedProvider;
             var streams = await provider.GetStreams("tt9999999");
 
             Assert.Empty(streams);
@@ -129,7 +132,7 @@ namespace Void.EXStremio.Web.Tests.Integration {
             // full chain beyond the mint: GetStreams -> decode the master uri -> GetMedia(master)
             // returns a playlist whose variant/segment uris are rewritten back through /stream/play
             // -> decode the first variant and GetMedia it (falls back to lastSession headers).
-            var provider = CreateProvider();
+            var provider = SharedProvider;
             var streams = await GetStreamsResilient(provider, "kp301");
             Assert.NotEmpty(streams);
 

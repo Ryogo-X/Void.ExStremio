@@ -46,11 +46,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("alloha:borth:" + appBundleName));
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
-        // static cdn credentials harvested from the player bundle: the master/variant/segment fetch
-        // carries this bearer blob + the controls hash; neither is session-bound. the bearer blob is
-        // re-extracted live from the node's own bundle (ExtractBearerBlobAsync) - this is only the
-        // fallback when the bundle fetch fails
-        const string bearerBlob = "pXzvbyDGLYyB6VkwsWZDv3iMKZtsXNzpzRyxZUcsKHXxsSeaYakbo3hw9mBFRc5VQTpqAX6BW8aDEqyLaHYcXSQiV6KHYTVTK6MYRphNAy5sBjtrevqkDzKmLqNdfMZGEU9NELjmtKfZy3RNGzCd767sNh1mXEj4tCcvqndHtzmwAbZNkhm4ghDEasodotMBewypNQ56uotJAQGX11csfeRfBAPk8DcUWWkkqzxca8vbnEw12vUFbBzT6hz8ZB3F3dzUhUXoL2cr1WM1bXQArRCS1MUNMz3X5WDMMQoZKxj2AMTRqp7QQX4dDB9B7VzEZTmyFULhm1AcHHMkoMvSVvKYoBoAKLycYAgMHeD4ECJcGEAGpnkJhrV57zQ7";
+        // the cdn bearer blob is extracted live from the node's own app bundle (ExtractBearerBlobAsync
+        // - the bundle's longest quoted base64-ish literal; verified byte-identical to the only
+        // candidate present). no hardcoded constant: a bundle rotation would stale it anyway, and
+        // the hash-mismatch warning already surfaces rotation
         // the player bundle version the EgP/GzP viewporti permutations were recovered from; when a
         // node serves a different bundle the permutations may be stale - log loudly so rotation is
         // visible instead of silently minting a wrong borth
@@ -117,6 +116,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
+            // the browser queries the host kinogo.media embeds (assistant.allarknow.online for The
+            // Matrix), not the catalog's host (miyagi-as.standoffyc.com) - two independent nodes with
+            // independent health. kinogo's host is consistently first-try healthy; the catalog's is
+            // not. parse kinogo's iframe src for the primary mint host, catalog iframe as fallback.
+            var kinogoIframe = await FetchKinogoIframeAsync(catalog.Value.Name, cancellationToken);
+
             // the edge burns a per-IP /bnsi quota (~dozens of shots per window); a 5-round x 3-candidate
             // ladder exhausts it in one call and poisons every subsequent title. browser parity is one
             // page GET + one /bnsi per playback: single pass over candidates, one fresh-loadId attempt
@@ -124,7 +129,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
-                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, kinogoIframe, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                 return [];
@@ -241,26 +246,59 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // (verified live: alloha.tv and kinogo.media referers both get the full page, no referer gets
         // the stub). /bnsi 404s if sec-fetch-* headers are present or accept-language deviates from
         // `ru-RU`.
-        // single-candidate mint: the catalog API's iframe URL is the one host, parsed for origin +
-        // token, minted on directly. no fallbacks - the browser queries exactly one host (kinogo's
-        // embed); we query exactly one host (alloha's catalog). if that node is bad for this IP,
-        // the mint fails deterministically - same as the browser would on a bad day.
-        async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, CancellationToken cancellationToken) {
-            if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
-                throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
-            }
-            var origin = $"{iframeUri.Scheme}://{iframeUri.Host}";
-            var token = embedToken;
-            foreach (var (k, v) in ParseQuery(iframeUri.Query)) {
-                if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
-            }
-            var pageUrl = iframeUrl.Contains("block=", StringComparison.Ordinal)
-                ? iframeUrl
-                : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
+        // kinogo.media embeds the alloha player in an iframe on the movie page; its src carries the
+        // host the browser actually queries (consistently first-try healthy). parse host + token +
+        // block from it. returns null when kinogo has no alloha embed for the title.
+        async Task<string?> FetchKinogoIframeAsync(string? movieName, CancellationToken cancellationToken) {
+            if (string.IsNullOrWhiteSpace(movieName)) { return null; }
+            try {
+                var searchUrl = $"https://kinogo.media/search/{Uri.EscapeDataString(movieName)}/";
+                var (status, body) = CurlImpersonateClient.Request(searchUrl, new Dictionary<string, string> {
+                    ["user-agent"] = userAgent, ["referer"] = "https://kinogo.media/", ["accept-language"] = "ru-RU",
+                });
+                if (status < 200 || status >= 300) { return null; }
+                var html = Encoding.UTF8.GetString(body);
+                var movieMatch = Regex.Match(html, @"href=""(https://kinogo\.media/\d+-[^""]+\.html)""");
+                if (!movieMatch.Success) { return null; }
+                var (mStatus, mBody) = CurlImpersonateClient.Request(movieMatch.Groups[1].Value, new Dictionary<string, string> {
+                    ["user-agent"] = userAgent, ["referer"] = "https://kinogo.media/", ["accept-language"] = "ru-RU",
+                });
+                if (mStatus < 200 || mStatus >= 300) { return null; }
+                var movieHtml = Encoding.UTF8.GetString(mBody);
+                foreach (Match m in Regex.Matches(movieHtml, @"src=""(https://[^""]+(?:standoffyc|allarknow|stravers)\.(?:com|live)[^""]*)""")) {
+                    var src = m.Groups[1].Value;
+                    if (src.Contains("token_movie=", StringComparison.Ordinal)) { return src; }
+                }
+            } catch (HttpRequestException) { /* kinogo down or region-blocked */ }
+            return null;
+        }
 
-            var session = await MintOnAsync(pageUrl, origin, token, "https://alloha.tv/", tokenMovie, cancellationToken);
-            if (session != null) { return session; }
-            throw new InvalidOperationException($"Alloha: /bnsi never answered 200 on {origin}");
+        // mint: kinogo's embed host first (the node the browser queries, first-try healthy), catalog
+        // iframe host as fallback. each gets up to 2 fresh-loadId attempts inside MintOnAsync.
+        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, string? kinogoIframeUrl, CancellationToken cancellationToken) {
+            var candidates = new List<(string PageUrl, string Origin, string Token, string Referer)>();
+            if (!string.IsNullOrWhiteSpace(kinogoIframeUrl) && Uri.TryCreate(kinogoIframeUrl, UriKind.Absolute, out var kUri)) {
+                var token = embedToken;
+                foreach (var (k, v) in ParseQuery(kUri.Query)) {
+                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
+                }
+                var pageUrl = kinogoIframeUrl.Contains("block=", StringComparison.Ordinal) ? kinogoIframeUrl : $"{kinogoIframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
+                candidates.Add((pageUrl, $"{kUri.Scheme}://{kUri.Host}", token, "https://kinogo.media/"));
+            }
+            if (!string.IsNullOrWhiteSpace(iframeUrl) && Uri.TryCreate(iframeUrl, UriKind.Absolute, out var cUri)) {
+                var token = embedToken;
+                foreach (var (k, v) in ParseQuery(cUri.Query)) {
+                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
+                }
+                var pageUrl = iframeUrl.Contains("block=", StringComparison.Ordinal) ? iframeUrl : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
+                candidates.Add((pageUrl, $"{cUri.Scheme}://{cUri.Host}", token, "https://alloha.tv/"));
+            }
+
+            foreach (var (pageUrl, origin, token, referer) in candidates) {
+                var session = await MintOnAsync(pageUrl, origin, token, referer, tokenMovie, cancellationToken);
+                if (session != null) { return session; }
+            }
+            throw new InvalidOperationException("Alloha: /bnsi never answered 200");
         }
 
         // exact document headers - no sec-fetch-* (their presence triggers the edge's 404 gate)
@@ -275,7 +313,8 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             ["sec-ch-ua-platform"] = "\"Windows\"",
         };
 
-        // exact xhr headers - no sec-fetch-*, accept-language exactly `ru-RU`
+        // exact xhr headers - same-origin sec-fetch (the browser's in-page /bnsi fetch is same-origin
+        // on the player host), accept-language exactly `ru-RU`
         static Dictionary<string, string> XhrHeaders(string origin, string referer, string borth) => new() {
             ["accept"] = "*/*",
             ["accept-language"] = "ru-RU",
@@ -286,6 +325,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             ["sec-ch-ua"] = secChUa,
             ["sec-ch-ua-mobile"] = "?0",
             ["sec-ch-ua-platform"] = "\"Windows\"",
+            ["sec-fetch-site"] = "same-origin",
+            ["sec-fetch-mode"] = "cors",
+            ["sec-fetch-dest"] = "empty",
             ["borth"] = borth,
             ["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8",
         };
@@ -360,9 +402,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                         if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) { return null; }
 
                         var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
+                        if (string.IsNullOrWhiteSpace(bearer)) {
+                            logger.LogWarning("Alloha: bearer blob extraction failed for {Origin} - cdn fetches will 403 without it", origin);
+                        }
                         var session = new AllohaSession {
                             HlsSource = bnsi.HlsSource,
-                            Authorizations = $"Bearer {bearer ?? bearerBlob}",
+                            Authorizations = string.IsNullOrWhiteSpace(bearer) ? null : $"Bearer {bearer}",
                             AcceptsControls = RandomNumberGeneratorHexString(16),
                             Referer = pageUrl,
                             PlayerOrigin = origin,
