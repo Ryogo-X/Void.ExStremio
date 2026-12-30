@@ -55,12 +55,13 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
         }
 
-        // the edge burns a per-IP /bnsi quota with a ~2-3 min depletion window: back-to-back mints
-        // keep it exhausted. retry spaced 150s so a failed first attempt lands after the window slides
+        // the player node flips 200/404 on identical requests within tens of seconds; MintOnAsync
+        // already retries 6x spaced 10s internally. this is the backstop for a title whose node is
+        // in a longer 404 stretch: wait 60s and try once more
         static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id) {
             var streams = await provider.GetStreams(id);
             if (streams.Length > 0) { return streams; }
-            await Task.Delay(150_000);
+            await Task.Delay(60_000);
             return await provider.GetStreams(id);
         }
 

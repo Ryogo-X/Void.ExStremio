@@ -25,35 +25,78 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
     // /bnsi returns the hls ladder; master/variant/segment fetch carries a static
     // `authorizations: Bearer` blob + `accepts-controls` + a regenerated borth.
     class AllohaCdnProvider : MediaProviderBase, IMediaProvider {
+        // ============================================================
+        // every hardcoded value - all before any method
+        // ============================================================
+
+        const string serviceName = "Alloha";
         const string imdbPrefix = "tt";
         const string kpPrefix = "kp";
 
+        // catalog api + referer that passes the iframe guard (no referer -> 404 stub)
         const string apiBaseUri = "https://api.alloha.tv/";
+        const string allohaReferer = "https://alloha.tv/";
         // single partner token used for the catalog API call; the catalog response's own iframe
         // carries its token param, parsed dynamically for the mint. catalogToken (04941a9a…,
         // alloha's server-side master key) and embedToken (17b680b1…, kinogo's key, exposed
         // client-side in the embed iframe src) are interchangeable for the catalog (verified live:
         // both answer identically); embedToken is the client-visible one
         const string embedToken = "17b680b1b3b643b62ab92e2916abf3";
+
+        // browser document/xhr headers (the edge gate is strict: accept-language exactly ru-RU)
         const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
         const string secChUa = "\"Google Chrome\";v=\"154\", \"Chromium\";v=\"154\", \"Not(A:Brand\";v=\"24\"";
+        const string secChUaMobile = "?0";
+        const string secChUaPlatform = "\"Windows\"";
         const string docAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
-        // the borth fingerprint hex is sha256(canvas||webglRenderer||audioFingerprint) - a
-        // machine+bundle browser fingerprint. the edge treats borth as telemetry (it answers the
-        // /bnsi post without it), so derive a stable per-bundle hex from the app bundle name; it
-        // rotates automatically when the player bundle version changes
-        static string ComputeBorthHex(string appBundleName) {
-            var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("alloha:borth:" + appBundleName));
-            return Convert.ToHexString(hash).ToLowerInvariant();
-        }
-        // the cdn bearer blob is extracted live from the node's own app bundle (ExtractBearerBlobAsync
-        // - the bundle's longest quoted base64-ish literal; verified byte-identical to the only
-        // candidate present). no hardcoded constant: a bundle rotation would stale it anyway, and
-        // the hash-mismatch warning already surfaces rotation
+        const string ruRu = "ru-RU";
+        const string xhrAccept = "*/*";
+        const string xhrContentType = "application/x-www-form-urlencoded; charset=UTF-8";
+        const string xhrRequestedWith = "XMLHttpRequest";
+        const string upgradeInsecureRequests = "1";
+        const string secFetchSameOrigin = "same-origin";
+        const string secFetchCrossSite = "cross-site";
+        const string secFetchCors = "cors";
+        const string secFetchEmpty = "empty";
+        const string secFetchUser = "?1";
+        // the cdn master/variant fetch replays the browser's own headers verbatim
+        const string cdnAcceptLanguage = "en-US,en;q=0.9";
+
+        // player node routes
+        const string statRoute = "/stat";
+        const string bnsiMoviesRoute = "/bnsi/movies/";
+        const string buildRoute = "/build/";
+
+        // cdn playback route back through this provider
+        const string streamPlayRoute = "/stream/play";
+        // the player node flips 200/404 on identical requests (measured: 404x3 at 1s spacing, then
+        // 200x6 starting ~40s later, same host same params). within seconds it is stable, so spaced
+        // retries with a fresh page GET (fresh one-shot loadId) catch the 200 state deterministically
+        const int mintMaxAttempts = 6;
+        const int mintRetryDelaySeconds = 10;
+        // cdn host suffixes CanGetMedia matches
+        const string userplaySuffix = ".userplay.live";
+        const string playReversSuffix = ".play-revers.live";
+
         // the player bundle version the EgP/GzP viewporti permutations were recovered from; when a
         // node serves a different bundle the permutations may be stale - log loudly so rotation is
         // visible instead of silently minting a wrong borth
         const string knownBundleHash = "56333d54";
+        // the borth fingerprint hex (sha256(canvas||webglRenderer||audioFingerprint)) verified live
+        // on verifiedFpHost; unknown hosts fall back to a stable per-host derivation
+        // (borth is telemetry - the edge answers /bnsi without it)
+        const string verifiedFpHost = "assistant.allarknow.online";
+        const string verifiedFpHex = "4daa90e8e64cc7b5fac312e929611163f92a08777c1c8dd6faa43c2e8c688574";
+        // salt for the per-host fallback borth hex derivation
+        const string borthSalt = "alloha:borth:";
+        // the player bundle's gE/gg/gz shuffle turns <meta name=viewporti> into the borth payload:
+        // two 88-entry permutations recovered from app.56333d54.js, verified against a live borth
+        static readonly int[] EgP = [82, 86, 4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 8, 24, 40, 56, 72, 16, 48, 80, 32, 64, 0, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 66, 70, 74, 78, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 17, 19, 21, 23, 25, 27, 29, 31, 9, 11, 13, 15, 5, 7, 3, 1];
+        static readonly int[] GzP = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 0];
+
+        // ============================================================
+        // instance state
+        // ============================================================
 
         readonly string CACHE_KEY_STREAMS;
         readonly string CACHE_KEY_EMPTY;
@@ -66,20 +109,27 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // recently minted session is the fallback: playback always follows its own GetStreams call
         volatile AllohaSession? lastSession;
 
-        // per-host borth fingerprint hex (sha256(canvas||webglRenderer||audioFingerprint) of the
-        // browser that minted the viewporti). assistant.allarknow.online is verified live; unknown
-        // hosts fall back to a stable per-host derivation (borth is telemetry - the edge answers
-        // without it, but carrying the right shape costs nothing).
+        // ============================================================
+        // methods
+        // ============================================================
+
+        public override string ServiceName {
+            get { return serviceName; }
+        }
+
+        // the borth fingerprint hex for a host: the verified one where known, else a stable
+        // per-host derivation (borth is telemetry - the edge answers without it)
         static string ResolveFpHex(string origin) {
             var host = Uri.TryCreate(origin, UriKind.Absolute, out var u) ? u.Host : origin;
             return host switch {
-                "assistant.allarknow.online" => "4daa90e8e64cc7b5fac312e929611163f92a08777c1c8dd6faa43c2e8c688574",
+                verifiedFpHost => verifiedFpHex,
                 _ => ComputeBorthHex(host)
             };
         }
 
-        public override string ServiceName {
-            get { return "Alloha"; }
+        static string ComputeBorthHex(string appBundleName) {
+            var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(borthSalt + appBundleName));
+            return Convert.ToHexString(hash).ToLowerInvariant();
         }
 
         public AllohaCdnProvider(IHttpClientFactory httpClientFactory, IMemoryCache cache, ILogger<AllohaCdnProvider> logger) : base(httpClientFactory, cache) {
@@ -97,8 +147,8 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         }
 
         static bool IsAllohaCdn(string host) {
-            return host.EndsWith(".userplay.live", StringComparison.OrdinalIgnoreCase)
-                || host.EndsWith(".play-revers.live", StringComparison.OrdinalIgnoreCase);
+            return host.EndsWith(userplaySuffix, StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(playReversSuffix, StringComparison.OrdinalIgnoreCase);
         }
 
         public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default) {
@@ -176,7 +226,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     Title = string.IsNullOrWhiteSpace(track.Label) ? meta?.Name : track.Label,
                     Translation = ResolveTranslationLang(track.Label),
                     Quality = quality,
-                    Url = $"/stream/play/{encodedMaster}?source={ServiceName}&format={MediaFormatType.HLS}&quality={quality}"
+                    Url = $"{streamPlayRoute}/{encodedMaster}?source={serviceName}&format={MediaFormatType.HLS}&quality={quality}"
                 });
             }
 
@@ -207,7 +257,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
             var (status, body) = CurlImpersonateClient.Request(url, new Dictionary<string, string> {
                 ["user-agent"] = userAgent,
-                ["referer"] = "https://alloha.tv/",
+                ["referer"] = allohaReferer,
             });
             if (status < 200 || status >= 300) {
                 logger.LogWarning("Alloha: catalog for {Id} answered {StatusCode}", id, status);
@@ -249,44 +299,42 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             foreach (var (k, v) in ParseQuery(iframeUri.Query)) {
                 if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
             }
-            var pageUrl = iframeUrl.Contains("block=", StringComparison.Ordinal)
-                ? iframeUrl
-                : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
-
-            var session = await MintOnAsync(pageUrl, origin, token, "https://alloha.tv/", tokenMovie, cancellationToken);
+            // the catalog iframe url is used verbatim - no block param appended (verified: the
+            // page and /bnsi answer identically with and without it)
+            var session = await MintOnAsync(iframeUrl, origin, token, allohaReferer, tokenMovie, cancellationToken);
             if (session != null) { return session; }
             throw new InvalidOperationException($"Alloha: /bnsi never answered 200 on {origin}");
         }
 
         // exact document headers for the player page GET; referer passes the iframe guard
-        static Dictionary<string, string> DocHeaders(string referer = "https://alloha.tv/") => new() {
+        static Dictionary<string, string> DocHeaders(string referer = allohaReferer) => new() {
             ["accept"] = docAccept,
-            ["accept-language"] = "ru-RU",
+            ["accept-language"] = ruRu,
             ["referer"] = referer,
-            ["upgrade-insecure-requests"] = "1",
+            ["upgrade-insecure-requests"] = upgradeInsecureRequests,
             ["user-agent"] = userAgent,
             ["sec-ch-ua"] = secChUa,
-            ["sec-ch-ua-mobile"] = "?0",
-            ["sec-ch-ua-platform"] = "\"Windows\"",
+            ["sec-ch-ua-mobile"] = secChUaMobile,
+            ["sec-ch-ua-platform"] = secChUaPlatform,
         };
 
         // exact xhr headers - same-origin sec-fetch (the browser's in-page /bnsi fetch is same-origin
         // on the player host), accept-language exactly `ru-RU`
         static Dictionary<string, string> XhrHeaders(string origin, string referer, string borth) => new() {
-            ["accept"] = "*/*",
-            ["accept-language"] = "ru-RU",
+            ["accept"] = xhrAccept,
+            ["accept-language"] = ruRu,
             ["origin"] = origin,
             ["referer"] = referer,
             ["user-agent"] = userAgent,
-            ["x-requested-with"] = "XMLHttpRequest",
+            ["x-requested-with"] = xhrRequestedWith,
             ["sec-ch-ua"] = secChUa,
-            ["sec-ch-ua-mobile"] = "?0",
-            ["sec-ch-ua-platform"] = "\"Windows\"",
-            ["sec-fetch-site"] = "same-origin",
-            ["sec-fetch-mode"] = "cors",
-            ["sec-fetch-dest"] = "empty",
+            ["sec-ch-ua-mobile"] = secChUaMobile,
+            ["sec-ch-ua-platform"] = secChUaPlatform,
+            ["sec-fetch-site"] = secFetchSameOrigin,
+            ["sec-fetch-mode"] = secFetchCors,
+            ["sec-fetch-dest"] = secFetchEmpty,
             ["borth"] = borth,
-            ["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8",
+            ["content-type"] = xhrContentType,
         };
 
         record PlayerParams(string Viewporti, string Ref, string Lid, string ActId, string PageHtml);
@@ -309,24 +357,28 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
-            for (var attempt = 0; attempt < 2; attempt++) {
+            for (var attempt = 0; attempt < mintMaxAttempts; attempt++) {
+                // spaced retries: the node flips 200/404 on identical requests within tens of
+                // seconds, so each attempt re-GETs the page (fresh one-shot loadId) after a delay
+                if (attempt > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
+
                 string html;
                 try {
                     var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
                     if (page.Status < 200 || page.Status >= 300) {
-                        logger.LogInformation("Alloha: page GET -> {Status} ({Origin})", page.Status, origin);
-                        return null;
+                        logger.LogInformation("Alloha: page GET -> {Status} ({Origin}) attempt {Attempt}", page.Status, origin, attempt);
+                        continue;
                     }
                     html = Encoding.UTF8.GetString(page.Body);
                 } catch (HttpRequestException ex) {
-                    logger.LogWarning(ex, "Alloha: page GET failed for {Origin}", origin);
-                    return null;
+                    logger.LogWarning(ex, "Alloha: page GET failed for {Origin} attempt {Attempt}", origin, attempt);
+                    continue;
                 }
 
                 var cap = ParsePlayerPage(html);
                 if (cap == null) {
-                    logger.LogInformation("Alloha: page params missing for {Origin} (len {Len})", origin, html.Length);
-                    return null;
+                    logger.LogInformation("Alloha: page params missing for {Origin} (len {Len}) attempt {Attempt}", origin, html.Length, attempt);
+                    continue;
                 }
                 logger.LogInformation("Alloha: attempt {Attempt} parsed vp={VpLen} ref={Ref} lid={Lid} act={Act}", attempt, cap.Viewporti.Length, cap.Ref, cap.Lid, cap.ActId);
 
@@ -339,14 +391,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 var statDomain = Uri.EscapeDataString(Uri.EscapeDataString(referer));
                 var ms = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100, 3000);
                 try {
-                    var stat = CurlImpersonateClient.Request($"{origin}/stat", XhrHeaders(origin, pageUrl, borth),
+                    var stat = CurlImpersonateClient.Request($"{origin}{statRoute}", XhrHeaders(origin, pageUrl, borth),
                         $"id={cap.ActId}&token_movie={tokenMovie}&token={token}&domain={statDomain}&type=m&ab=false&load=links&lid={cap.Lid}&ms={ms}");
                     logger.LogInformation("Alloha: /stat -> {Status} ({Origin})", stat.Status, origin);
                 } catch (HttpRequestException) { /* telemetry - ignore */ }
 
                 var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
                 try {
-                    var response = CurlImpersonateClient.Request($"{origin}/bnsi/movies/{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
+                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
                     logger.LogInformation("Alloha: http /bnsi attempt {Attempt} -> {Status} ({Origin})", attempt, response.Status, origin);
                     if (response.Status >= 200 && response.Status < 300) {
                         var bnsiJson = Encoding.UTF8.GetString(response.Body);
@@ -356,7 +408,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                         } catch (JsonException) {
                             return null;
                         }
-                        if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) { return null; }
+                        if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
+                            logger.LogInformation("Alloha: /bnsi 200 but empty ladder ({Origin}) attempt {Attempt}", origin, attempt);
+                            continue;
+                        }
 
                         var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
                         if (string.IsNullOrWhiteSpace(bearer)) {
@@ -398,7 +453,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             if (!string.Equals(bundleHash, knownBundleHash, StringComparison.OrdinalIgnoreCase)) {
                 logger.LogWarning("Alloha: player bundle {Hash} differs from known {Known} - EgP/GzP viewporti permutations may be stale", bundleHash, knownBundleHash);
             }
-            var bundleUrl = $"{origin}/build/{match.Value}";
+            var bundleUrl = $"{origin}{buildRoute}{match.Value}";
             try {
                 var response = CurlImpersonateClient.Request(bundleUrl, DocHeaders(pageUrl));
                 if (response.Status < 200 || response.Status >= 300) { return null; }
@@ -434,11 +489,6 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return new string(o);
         }
 
-        // the player bundle's gE/gg/gz shuffle turns <meta name=viewporti> into the borth payload:
-        // two 88-entry permutations recovered from app.56333d54.js
-        static readonly int[] EgP = [82, 86, 4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 8, 24, 40, 56, 72, 16, 48, 80, 32, 64, 0, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 2, 6, 10, 14, 18, 22, 26, 30, 34, 38, 42, 46, 50, 54, 58, 62, 66, 70, 74, 78, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 17, 19, 21, 23, 25, 27, 29, 31, 9, 11, 13, 15, 5, 7, 3, 1];
-        static readonly int[] GzP = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77, 79, 81, 83, 85, 87, 0];
-
         // minimal query-string parser (the embed url's token/token_movie params)
         static IEnumerable<(string Key, string Value)> ParseQuery(string query) {
             foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)) {
@@ -458,14 +508,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     ["authorizations"] = session.Authorizations ?? "",
                     ["accepts-controls"] = session.AcceptsControls ?? "",
                     ["user-agent"] = userAgent,
-                    ["sec-fetch-site"] = "cross-site",
-                    ["sec-fetch-mode"] = "cors",
-                    ["sec-fetch-dest"] = "empty",
+                    ["sec-fetch-site"] = secFetchCrossSite,
+                    ["sec-fetch-mode"] = secFetchCors,
+                    ["sec-fetch-dest"] = secFetchEmpty,
                     ["sec-ch-ua"] = secChUa,
-                    ["sec-ch-ua-mobile"] = "?0",
-                    ["sec-ch-ua-platform"] = "\"Windows\"",
+                    ["sec-ch-ua-mobile"] = secChUaMobile,
+                    ["sec-ch-ua-platform"] = secChUaPlatform,
                     ["accept"] = docAccept,
-                    ["accept-language"] = "ru-RU",
+                    ["accept-language"] = ruRu,
                 };
                 if (!string.IsNullOrWhiteSpace(session.BorthHex)) {
                     headers["borth"] = BuildBorthFromViewporti(session.BorthHex, session.Viewporti ?? "");
@@ -493,12 +543,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 // master fetch carries them, so replay them verbatim (the origin is the dynamic node the
                 // session was minted on)
                 ["origin"] = session.PlayerOrigin ?? "",
-                ["sec-fetch-site"] = "cross-site",
-                ["sec-fetch-mode"] = "cors",
-                ["sec-fetch-dest"] = "empty",
-                ["sec-fetch-user"] = "?1",
+                ["sec-fetch-site"] = secFetchCrossSite,
+                ["sec-fetch-mode"] = secFetchCors,
+                ["sec-fetch-dest"] = secFetchEmpty,
+                ["sec-fetch-user"] = secFetchUser,
                 ["accept"] = docAccept,
-                ["accept-language"] = "en-US,en;q=0.9",
+                ["accept-language"] = cdnAcceptLanguage,
                 ["user-agent"] = userAgent,
             };
             if (!string.IsNullOrWhiteSpace(session.Authorizations)) {
@@ -547,7 +597,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     ? raw
                     : new Uri(new Uri(baseUrl), raw).ToString();
                 var encoded = Uri.EscapeDataString(Convert.ToBase64String(Encoding.UTF8.GetBytes(absolute)));
-                return $"/stream/play/{encoded}?source=Alloha&format={MediaFormatType.HLS}&quality=0";
+                return $"{streamPlayRoute}/{encoded}?source={serviceName}&format={MediaFormatType.HLS}&quality=0";
             });
         }
 
