@@ -116,20 +116,15 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
-            // the browser queries the host kinogo.media embeds (assistant.allarknow.online for The
-            // Matrix), not the catalog's host (miyagi-as.standoffyc.com) - two independent nodes with
-            // independent health. kinogo's host is consistently first-try healthy; the catalog's is
-            // not. parse kinogo's iframe src for the primary mint host, catalog iframe as fallback.
-            var kinogoIframe = await FetchKinogoIframeAsync(catalog.Value.Name, cancellationToken);
-
-            // the edge burns a per-IP /bnsi quota (~dozens of shots per window); a 5-round x 3-candidate
-            // ladder exhausts it in one call and poisons every subsequent title. browser parity is one
-            // page GET + one /bnsi per playback: single pass over candidates, one fresh-loadId attempt
-            // each (<=3 shots per GetStreams), negative result cached so we don't re-burn immediately
+            // the catalog API hands back exactly one iframe url per title - that host is the mint
+            // node, parsed dynamically. no kinogo page fetch, no fallback hosts. the edge has short
+            // per-node 404 windows (verified: assistant.standoffyc.com 404'd first-shot for all
+            // titles, answered 200 a minute later on the same host), so MintOnAsync retries with a
+            // fresh page GET / loadId; negative results are cached so we don't re-burn immediately
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
-                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, kinogoIframe, cancellationToken);
+                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                 return [];
@@ -238,71 +233,33 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return (tokenMovie, iframe, api?.Data?.Name);
         }
 
-        // pure-http mint: the catalog's embed url is a *dynamic* player node (rotating host). GET
-        // that page with the exact browser document headers, parse viewporti/refToken/loadId/actId,
-        // then POST /stat (load=links) followed by the one-shot POST /bnsi/movies/{actId} with the
-        // viewporti-derived borth. the token must be the one in the embed url's query; the iframe
-        // guard 404-stubs a referer-less open, so the page request carries `referer: https://alloha.tv/`
-        // (verified live: alloha.tv and kinogo.media referers both get the full page, no referer gets
-        // the stub). /bnsi 404s if sec-fetch-* headers are present or accept-language deviates from
-        // `ru-RU`.
-        // kinogo.media embeds the alloha player in an iframe on the movie page; its src carries the
-        // host the browser actually queries (consistently first-try healthy). parse host + token +
-        // block from it. returns null when kinogo has no alloha embed for the title.
-        async Task<string?> FetchKinogoIframeAsync(string? movieName, CancellationToken cancellationToken) {
-            if (string.IsNullOrWhiteSpace(movieName)) { return null; }
-            try {
-                var searchUrl = $"https://kinogo.media/search/{Uri.EscapeDataString(movieName)}/";
-                var (status, body) = CurlImpersonateClient.Request(searchUrl, new Dictionary<string, string> {
-                    ["user-agent"] = userAgent, ["referer"] = "https://kinogo.media/", ["accept-language"] = "ru-RU",
-                });
-                if (status < 200 || status >= 300) { return null; }
-                var html = Encoding.UTF8.GetString(body);
-                var movieMatch = Regex.Match(html, @"href=""(https://kinogo\.media/\d+-[^""]+\.html)""");
-                if (!movieMatch.Success) { return null; }
-                var (mStatus, mBody) = CurlImpersonateClient.Request(movieMatch.Groups[1].Value, new Dictionary<string, string> {
-                    ["user-agent"] = userAgent, ["referer"] = "https://kinogo.media/", ["accept-language"] = "ru-RU",
-                });
-                if (mStatus < 200 || mStatus >= 300) { return null; }
-                var movieHtml = Encoding.UTF8.GetString(mBody);
-                foreach (Match m in Regex.Matches(movieHtml, @"src=""(https://[^""]+(?:standoffyc|allarknow|stravers)\.(?:com|live)[^""]*)""")) {
-                    var src = m.Groups[1].Value;
-                    if (src.Contains("token_movie=", StringComparison.Ordinal)) { return src; }
-                }
-            } catch (HttpRequestException) { /* kinogo down or region-blocked */ }
-            return null;
+        // pure-http mint, single source: the catalog API's iframe url is the one player node. parse
+        // origin + token from its query string, GET the page with the exact browser document headers
+        // (the iframe guard 404-stubs a referer-less open; `referer: https://alloha.tv/` gets the full
+        // page), parse viewporti/refToken/loadId/actId, POST /stat then the one-shot /bnsi with the
+        // viewporti-derived borth and same-origin sec-fetch headers (the browser's in-page fetch is
+        // same-origin on the player host). the node has short per-IP 404 windows, so MintOnAsync
+        // retries with a fresh page GET / loadId before giving up.
+        async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, CancellationToken cancellationToken) {
+            if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
+                throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
+            }
+            var origin = $"{iframeUri.Scheme}://{iframeUri.Host}";
+            var token = embedToken;
+            foreach (var (k, v) in ParseQuery(iframeUri.Query)) {
+                if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
+            }
+            var pageUrl = iframeUrl.Contains("block=", StringComparison.Ordinal)
+                ? iframeUrl
+                : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
+
+            var session = await MintOnAsync(pageUrl, origin, token, "https://alloha.tv/", tokenMovie, cancellationToken);
+            if (session != null) { return session; }
+            throw new InvalidOperationException($"Alloha: /bnsi never answered 200 on {origin}");
         }
 
-        // mint: kinogo's embed host first (the node the browser queries, first-try healthy), catalog
-        // iframe host as fallback. each gets up to 2 fresh-loadId attempts inside MintOnAsync.
-        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, string? kinogoIframeUrl, CancellationToken cancellationToken) {
-            var candidates = new List<(string PageUrl, string Origin, string Token, string Referer)>();
-            if (!string.IsNullOrWhiteSpace(kinogoIframeUrl) && Uri.TryCreate(kinogoIframeUrl, UriKind.Absolute, out var kUri)) {
-                var token = embedToken;
-                foreach (var (k, v) in ParseQuery(kUri.Query)) {
-                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
-                }
-                var pageUrl = kinogoIframeUrl.Contains("block=", StringComparison.Ordinal) ? kinogoIframeUrl : $"{kinogoIframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
-                candidates.Add((pageUrl, $"{kUri.Scheme}://{kUri.Host}", token, "https://kinogo.media/"));
-            }
-            if (!string.IsNullOrWhiteSpace(iframeUrl) && Uri.TryCreate(iframeUrl, UriKind.Absolute, out var cUri)) {
-                var token = embedToken;
-                foreach (var (k, v) in ParseQuery(cUri.Query)) {
-                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
-                }
-                var pageUrl = iframeUrl.Contains("block=", StringComparison.Ordinal) ? iframeUrl : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
-                candidates.Add((pageUrl, $"{cUri.Scheme}://{cUri.Host}", token, "https://alloha.tv/"));
-            }
-
-            foreach (var (pageUrl, origin, token, referer) in candidates) {
-                var session = await MintOnAsync(pageUrl, origin, token, referer, tokenMovie, cancellationToken);
-                if (session != null) { return session; }
-            }
-            throw new InvalidOperationException("Alloha: /bnsi never answered 200");
-        }
-
-        // exact document headers - no sec-fetch-* (their presence triggers the edge's 404 gate)
-        static Dictionary<string, string> DocHeaders(string referer = "https://kinogo.media/") => new() {
+        // exact document headers for the player page GET; referer passes the iframe guard
+        static Dictionary<string, string> DocHeaders(string referer = "https://alloha.tv/") => new() {
             ["accept"] = docAccept,
             ["accept-language"] = "ru-RU",
             ["referer"] = referer,
