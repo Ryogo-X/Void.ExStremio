@@ -55,13 +55,13 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
         }
 
-        // the player node flips 200/404 on identical requests within tens of seconds; MintOnAsync
-        // already retries 6x spaced 10s internally. this is the backstop for a title whose node is
-        // in a longer 404 stretch: wait 60s and try once more
+        // MintAsync tries up to three hosts (catalog + two stable fallbacks), direct fire with one
+        // immediate retry per host - fast when healthy. this is the backstop for a title whose
+        // hosts all missed: wait 10s and try once more
         static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id) {
             var streams = await provider.GetStreams(id);
             if (streams.Length > 0) { return streams; }
-            await Task.Delay(60_000);
+            await Task.Delay(10_000);
             return await provider.GetStreams(id);
         }
 

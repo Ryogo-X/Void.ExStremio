@@ -68,25 +68,19 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // cdn playback route back through this provider
         const string streamPlayRoute = "/stream/play";
-        // the player node flips 200/404 on identical requests (measured: 404x3 at 1s spacing, then
-        // 200x6 starting ~40s later; a bad stretch reached 2m47s once). spaced retries with a fresh
-        // page GET (fresh one-shot loadId) catch the 200 state; 8 attempts x 15s = 120s internal
-        // coverage per GetStreams call
-        const int mintMaxAttempts = 30;
-        const int mintRetryDelaySeconds = 5;
-        // require this many consecutive probe 200s before firing the real shot, so the node is in a
-        // stable stretch and the real shot is likely to land 200 too (the edge flips on a seconds
-        // scale; two probes ~15s apart both 200 means the stretch is holding)
-        const int mintStabilityProbes = 2;
-        // the catalog API only ever hands out assistant.standoffyc.com (86/86 titles), which flips
-        // 200/404 on a seconds scale. give it a short budget, then fall back to the stable kinogo
-        // nodes (stravers.live 48/48 embeds, allarknow.online) - the catalog's token_movie serves on
-        // any alloha player domain (verified fungible), so the fallback mints the same title
-        const int catalogMaxAttempts = 6;
+        // one host at a time: the catalog's dynamic host first, then the stable kinogo nodes
+        // (stravers.live 48/48 embeds, allarknow.online) as fallbacks, each tried once and deduped.
+        // the catalog's token_movie serves on any alloha player domain (verified fungible), so a
+        // fallback mints the same title. per host: direct fire with one immediate retry on a 404
+        // (the edge flips on a seconds scale), no probe, no delay
         static readonly string[] fallbackNodeOrigins = [
             "https://assistant.stravers.live",
             "https://assistant.allarknow.online",
         ];
+        // per host: up to this many direct-fire attempts, no delay. the edge flips 200/404 on a
+        // seconds scale, so a 404 is retried immediately on the same host with a fresh page GET +
+        // fresh loadId before moving to the next candidate
+        const int mintShotsPerHost = 2;
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -171,9 +165,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
-            // mint on the catalog API's own iframe host (parsed dynamically, no hardcoded node).
-            // MintOnAsync probe-then-fires with a stability gate and retries on a fresh page GET /
-            // loadId. only the deterministic catalog miss is cached negative; transient failures are not
+            // mint: catalog API's iframe host first, stable kinogo nodes as fallbacks, direct fire
+            // per host with one immediate retry on a 404. only the deterministic catalog miss is
+            // cached negative; transient failures are not
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
@@ -287,14 +281,13 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return (tokenMovie, iframe, api?.Data?.Name);
         }
 
-        // pure-http mint on the catalog API's own iframe host. the catalog hands back a dynamic
-        // player embed url per title; parse origin + token from its query string and mint there -
-        // no hardcoded node. the nodes are fungible (the catalog's token_movie serves on any alloha
-        // player domain), so the catalog's assignment is as good as any. GET the player page with
-        // the exact browser document headers (referer passes the iframe guard), parse
-        // viewporti/refToken/loadId/actId, then probe-then-fire the one-shot /bnsi with the
-        // viewporti-derived borth and same-origin sec-fetch headers. MintOnAsync retries with a
-        // fresh page GET / loadId on a 404.
+        // pure-http mint: the catalog API's iframe host is tried first, then the stable fallback
+        // nodes (fallbackNodeOrigins), direct fire per host with one immediate retry on a 404.
+        // parse origin + token from the catalog iframe query string; GET the player page with the
+        // exact browser document headers (referer passes the iframe guard), parse
+        // viewporti/refToken/loadId/actId, then fire the one-shot /bnsi with the viewporti-derived
+        // borth and same-origin sec-fetch headers. the loadId is one-shot, so every shot uses a
+        // fresh page GET.
         async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, CancellationToken cancellationToken) {
             if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
@@ -305,19 +298,19 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
             }
 
-            // ordered candidates: the catalog's dynamic host first (short budget - it flips), then
-            // the stable fallback nodes, each tried once and deduped against the catalog host
+            // ordered candidates: the catalog's dynamic host first, then the stable fallback nodes,
+            // each tried once and deduped against the catalog host
             var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { catalogOrigin };
-            var candidates = new List<(string Origin, string Token, int MaxAttempts)> {
-                (catalogOrigin, token, catalogMaxAttempts),
+            var candidates = new List<(string Origin, string Token)> {
+                (catalogOrigin, token),
             };
             foreach (var fb in fallbackNodeOrigins) {
-                if (tried.Add(fb)) { candidates.Add((fb, embedToken, mintMaxAttempts)); }
+                if (tried.Add(fb)) { candidates.Add((fb, embedToken)); }
             }
 
-            foreach (var (origin, candToken, maxAttempts) in candidates) {
+            foreach (var (origin, candToken) in candidates) {
                 var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}";
-                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, maxAttempts, cancellationToken);
+                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, cancellationToken);
                 if (session != null) { return session; }
             }
             throw new InvalidOperationException("Alloha: /bnsi never answered 200 on any candidate node");
@@ -367,85 +360,59 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return new PlayerParams(vp, rf, ld, ac, html);
         }
 
-        // probe-then-fire: the node answers 200 or 404 on identical requests depending on the
-        // instant, so we never fire the real /bnsi blind. each cycle: GET the page (fresh one-shot
-        // loadId), fire a throwaway /bnsi probe on it. only when the probe answers 200 - proving the
-        // node is live at this instant - do we GET a fresh page and fire the real /bnsi on a fresh
-        // loadId. the first real shot therefore lands only after a confirmed-200 probe, which is the
-        // deterministic path to a first-try mint. a probe 404 means the node is down: delay and
-        // re-probe. the loadId is one-shot, so every shot uses a fresh page GET.
-        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, int maxAttempts, CancellationToken cancellationToken) {
+        // direct fire per host, up to mintShotsPerHost attempts with no delay: GET the page (fresh
+        // one-shot loadId), fire the real /bnsi on it. a 404 means the node is down at this instant
+        // (the edge flips 200/404 on a seconds scale), so retry once on the same host with a fresh
+        // page GET + fresh loadId, then move to the next candidate host. no probe: it only proved
+        // the node was live a second ago, and the flip gap between probe and real shot made it
+        // unreliable anyway - the real shot is the first shot.
+        const int mintShotsPerHost = 2;
+
+        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
+            var fpHex = ResolveFpHex(origin);
 
-            var consecutiveProbe200 = 0;
-            for (var cycle = 0; cycle < maxAttempts; cycle++) {
-                if (cycle > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
+            for (var shot = 0; shot < mintShotsPerHost; shot++) {
+                // fresh page GET -> fresh one-shot loadId
+                var cap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, "mint");
+                if (cap == null) { return null; }
 
-                // probe page GET -> fresh loadId
-                PlayerParams? probeCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "probe");
-                if (probeCap == null) { consecutiveProbe200 = 0; continue; }
-
-                var fpHex = ResolveFpHex(origin);
-                var probeBorth = BuildBorthFromViewporti(fpHex, probeCap.Viewporti);
-                var probeBody = $"token={token}&av1=true&autoplay=0&_ref={probeCap.Ref}&lid={probeCap.Lid}&audio=&subtitle=";
-                int probeStatus;
+                var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
+                var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
                 try {
-                    var probe = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{probeCap.ActId}", XhrHeaders(origin, pageUrl, probeBorth), probeBody);
-                    probeStatus = probe.Status;
-                    logger.LogInformation("Alloha: probe /bnsi cycle {Cycle} -> {Status} ({Origin})", cycle, probeStatus, origin);
-                } catch (HttpRequestException) {
-                    consecutiveProbe200 = 0;
-                    continue;
-                }
-                if (probeStatus < 200 || probeStatus >= 300) { consecutiveProbe200 = 0; continue; }
+                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
+                    logger.LogInformation("Alloha: /bnsi shot {Shot} -> {Status} ({Origin})", shot, response.Status, origin);
+                    if (response.Status < 200 || response.Status >= 300) { continue; }
 
-                consecutiveProbe200++;
-                // stability gate: only fire the real shot once the node has answered 200 on this
-                // many consecutive probes - the edge flips on a seconds scale, so a single 200 probe
-                // doesn't guarantee the next shot lands 200; two probes ~15s apart both 200 means the
-                // stretch is holding and the real shot is likely to land too
-                if (consecutiveProbe200 < mintStabilityProbes) { continue; }
-
-                // node confirmed stable -> fresh page GET, real /bnsi on a fresh loadId
-                PlayerParams? realCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "real");
-                if (realCap == null) { continue; }
-
-                var realBorth = BuildBorthFromViewporti(fpHex, realCap.Viewporti);
-                var realBody = $"token={token}&av1=true&autoplay=0&_ref={realCap.Ref}&lid={realCap.Lid}&audio=&subtitle=";
-                try {
-                    var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{realCap.ActId}", XhrHeaders(origin, pageUrl, realBorth), realBody);
-                    logger.LogInformation("Alloha: real /bnsi cycle {Cycle} -> {Status} ({Origin})", cycle, response.Status, origin);
-                    if (response.Status >= 200 && response.Status < 300) {
-                        var bnsiJson = Encoding.UTF8.GetString(response.Body);
-                        AllohaBnsi? bnsi;
-                        try {
-                            bnsi = JsonSerializer.Deserialize<AllohaBnsi>(bnsiJson, JsonSerializerOptions.Web);
-                        } catch (JsonException) {
-                            return null;
-                        }
-                        if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
-                            logger.LogInformation("Alloha: real /bnsi 200 but empty ladder ({Origin}) cycle {Cycle}", origin, cycle);
-                            continue;
-                        }
-
-                        var bearer = await ExtractBearerBlobAsync(realCap.PageHtml, origin, pageUrl, cancellationToken);
-                        if (string.IsNullOrWhiteSpace(bearer)) {
-                            logger.LogWarning("Alloha: bearer blob extraction failed for {Origin} - cdn fetches will 403 without it", origin);
-                        }
-                        var session = new AllohaSession {
-                            HlsSource = bnsi.HlsSource,
-                            Authorizations = string.IsNullOrWhiteSpace(bearer) ? null : $"Bearer {bearer}",
-                            AcceptsControls = RandomNumberGeneratorHexString(16),
-                            Referer = pageUrl,
-                            PlayerOrigin = origin,
-                            BorthHex = fpHex,
-                            Viewporti = realCap.Viewporti
-                        };
-                        lastSession = session;
-                        return session;
+                    var bnsiJson = Encoding.UTF8.GetString(response.Body);
+                    AllohaBnsi? bnsi;
+                    try {
+                        bnsi = JsonSerializer.Deserialize<AllohaBnsi>(bnsiJson, JsonSerializerOptions.Web);
+                    } catch (JsonException) {
+                        return null;
                     }
+                    if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
+                        logger.LogInformation("Alloha: /bnsi 200 but empty ladder ({Origin})", origin);
+                        return null;
+                    }
+
+                    var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
+                    if (string.IsNullOrWhiteSpace(bearer)) {
+                        logger.LogWarning("Alloha: bearer blob extraction failed for {Origin} - cdn fetches will 403 without it", origin);
+                    }
+                    var session = new AllohaSession {
+                        HlsSource = bnsi.HlsSource,
+                        Authorizations = string.IsNullOrWhiteSpace(bearer) ? null : $"Bearer {bearer}",
+                        AcceptsControls = RandomNumberGeneratorHexString(16),
+                        Referer = pageUrl,
+                        PlayerOrigin = origin,
+                        BorthHex = fpHex,
+                        Viewporti = cap.Viewporti
+                    };
+                    lastSession = session;
+                    return session;
                 } catch (HttpRequestException ex) {
-                    logger.LogWarning(ex, "Alloha: real /bnsi failed for {Origin}", origin);
+                    logger.LogWarning(ex, "Alloha: /bnsi failed for {Origin}", origin);
                 }
             }
             return null;
@@ -453,22 +420,22 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // GET the player page and parse viewporti/refToken/loadId/actId; null on a non-2xx, a
         // request failure, or a stub page missing params
-        async Task<PlayerParams?> FetchPageAsync(string pageUrl, string origin, string referer, CancellationToken cancellationToken, int cycle, string phase) {
+        async Task<PlayerParams?> FetchPageAsync(string pageUrl, string origin, string referer, CancellationToken cancellationToken, string phase) {
             string html;
             try {
                 var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
                 if (page.Status < 200 || page.Status >= 300) {
-                    logger.LogInformation("Alloha: {Phase} page GET -> {Status} ({Origin}) cycle {Cycle}", phase, page.Status, origin, cycle);
+                    logger.LogInformation("Alloha: {Phase} page GET -> {Status} ({Origin})", phase, page.Status, origin);
                     return null;
                 }
                 html = Encoding.UTF8.GetString(page.Body);
             } catch (HttpRequestException ex) {
-                logger.LogWarning(ex, "Alloha: {Phase} page GET failed for {Origin} cycle {Cycle}", phase, origin, cycle);
+                logger.LogWarning(ex, "Alloha: {Phase} page GET failed for {Origin}", phase, origin);
                 return null;
             }
             var cap = ParsePlayerPage(html);
             if (cap == null) {
-                logger.LogInformation("Alloha: {Phase} page params missing for {Origin} (len {Len}) cycle {Cycle}", phase, origin, html.Length, cycle);
+                logger.LogInformation("Alloha: {Phase} page params missing for {Origin} (len {Len})", phase, origin, html.Length);
             }
             return cap;
         }
