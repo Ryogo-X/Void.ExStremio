@@ -159,10 +159,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             }
 
             // the catalog API hands back exactly one iframe url per title - that host is the mint
-            // node, parsed dynamically. no kinogo page fetch, no fallback hosts. the edge has short
-            // per-node 404 windows (verified: assistant.standoffyc.com 404'd first-shot for all
-            // titles, answered 200 a minute later on the same host), so MintOnAsync retries with a
-            // fresh page GET / loadId; negative results are cached so we don't re-burn immediately
+            // node, parsed dynamically. no kinogo page fetch, no fallback hosts. the node flips
+            // 200/404 on identical requests within tens of seconds, so MintOnAsync retries with a
+            // fresh page GET / loadId. only the deterministic catalog miss is cached negative;
+            // transient mint failures and empty ladders are not, so a retry re-mints cleanly
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
@@ -171,8 +171,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                 return [];
             }
+            // empty ladder from a 200 /bnsi is transient node state - do NOT cache negative, or a
+            // retry within the 1-min negative ttl is swallowed and the title stays empty
             if (session.HlsSource == null || session.HlsSource.Length == 0) {
-                cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                 return [];
             }
 
