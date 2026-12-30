@@ -48,7 +48,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var curl = curl_easy_init();
             if (curl == IntPtr.Zero) { throw new HttpRequestException("Alloha: curl_easy_init failed"); }
             try {
-                if (curl_easy_impersonate(curl, "chrome131", 1) != 0) { throw new HttpRequestException("Alloha: curl_easy_impersonate failed"); }
+                if (curl_easy_impersonate(curl, "chrome154", 1) != 0) { throw new HttpRequestException("Alloha: curl_easy_impersonate failed"); }
                 var ms = new MemoryStream();
                 var handle = GCHandle.Alloc(ms);
                 IntPtr slist = IntPtr.Zero;
@@ -59,7 +59,6 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteOne);
                     curl_easy_setopt(curl, CURLOPT_WRITEDATA, GCHandle.ToIntPtr(handle));
                     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1);
-                    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
                     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, encPtr);
                     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
                     foreach (var (k, v) in headers) { slist = curl_slist_append(slist, $"{k}: {v}"); }

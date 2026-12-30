@@ -14,7 +14,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
     // Alloha (allplay) - kp/imdb native catalog on api.alloha.tv, streams on the userplay.live /
     // play-revers.live cdn with a 2160p ladder and per-title multi-audio (up to 17 voice-overs).
     //
-    // the whole chain is pure http over libcurl-impersonate (chrome131 fingerprint - the edge gate
+    // the whole chain is pure http over libcurl-impersonate (chrome154 fingerprint - the edge gate
     // rejects .NET Schannel ClientHellos): api.alloha.tv -> dynamic player embed url ->
     // GET that page -> viewporti/refToken/loadId/actId from the html -> POST /stat (load=links) ->
     // POST /bnsi/movies/{actId}. the borth header is `{fpHex}|perm(perm(viewporti, egP), gzP)`
@@ -33,8 +33,8 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         const string catalogToken = "04941a9a3ca3ac16e2b4327347bbc1";
         const string embedToken = "17b680b1b3b643b62ab92e2916abf3";
         const string playerHost = "https://assistant.allarknow.online";
-        const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-        const string secChUa = "\"Microsoft Edge\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"";
+        const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
+        const string secChUa = "\"Google Chrome\";v=\"154\", \"Chromium\";v=\"154\", \"Not(A:Brand\";v=\"24\"";
         const string docAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
         // the borth fingerprint hex is sha256(canvas||webglRenderer||audioFingerprint) - a
         // machine+bundle browser fingerprint. the edge treats borth as telemetry (it answers the
@@ -45,8 +45,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
         // static cdn credentials harvested from the player bundle: the master/variant/segment fetch
-        // carries this bearer blob + the controls hash; neither is session-bound
+        // carries this bearer blob + the controls hash; neither is session-bound. the bearer blob is
+        // re-extracted live from the node's own bundle (ExtractBearerBlobAsync) - this is only the
+        // fallback when the bundle fetch fails
         const string bearerBlob = "pXzvbyDGLYyB6VkwsWZDv3iMKZtsXNzpzRyxZUcsKHXxsSeaYakbo3hw9mBFRc5VQTpqAX6BW8aDEqyLaHYcXSQiV6KHYTVTK6MYRphNAy5sBjtrevqkDzKmLqNdfMZGEU9NELjmtKfZy3RNGzCd767sNh1mXEj4tCcvqndHtzmwAbZNkhm4ghDEasodotMBewypNQ56uotJAQGX11csfeRfBAPk8DcUWWkkqzxca8vbnEw12vUFbBzT6hz8ZB3F3dzUhUXoL2cr1WM1bXQArRCS1MUNMz3X5WDMMQoZKxj2AMTRqp7QQX4dDB9B7VzEZTmyFULhm1AcHHMkoMvSVvKYoBoAKLycYAgMHeD4ECJcGEAGpnkJhrV57zQ7";
+        // the player bundle version the EgP/GzP viewporti permutations were recovered from; when a
+        // node serves a different bundle the permutations may be stale - log loudly so rotation is
+        // visible instead of silently minting a wrong borth
+        const string knownBundleHash = "56333d54";
 
         readonly string CACHE_KEY_STREAMS;
         readonly string CACHE_KEY_EMPTY;
@@ -109,6 +115,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
+            // also try to get the kinogo.media embed iframe — it carries the exact host + token
+            // the browser uses, which may differ from the catalog API's host
+            var kinogoIframe = await FetchKinogoIframeAsync(catalog.Value.Name, cancellationToken);
+
             // mint + validate: individual userplay/play-revers edge nodes fail token_decrypt (403)
             // for a given title while sibling nodes serve it fine, and node health rotates over time.
             // probe each track's master across all qualities and both primary/fallback urls, and
@@ -117,7 +127,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             for (var round = 0; round < 3; round++) {
                 try {
-                    session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+                    session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, kinogoIframe, cancellationToken);
                 } catch (Exception ex) {
                     logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                     return [];
@@ -194,7 +204,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // the catalog hands back the token_movie plus the *dynamic* player embed url (a rotating
         // node host + the catalog token in its query); the embed url is the player page we mint on
-        async Task<(string? TokenMovie, string? IframeUrl)?> FetchCatalogAsync(string id, CancellationToken cancellationToken) {
+        async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, CancellationToken cancellationToken) {
             var param = id.StartsWith(kpPrefix)
                 ? $"kp={id.Substring(kpPrefix.Length)}"
                 : $"imdb={Uri.EscapeDataString(id)}";
@@ -225,7 +235,42 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 }
             }
             if (string.IsNullOrWhiteSpace(tokenMovie)) { return null; }
-            return (tokenMovie, iframe);
+            return (tokenMovie, iframe, api?.Data?.Name);
+        }
+
+        // kinogo.media embeds the alloha player in an iframe on the movie page. the iframe URL
+        // carries the exact host + token_movie + token + block the browser uses — parsing it gives
+        // us the same mint origin the browser gets, which may differ from the catalog API's host.
+        async Task<string?> FetchKinogoIframeAsync(string? movieName, CancellationToken cancellationToken) {
+            if (string.IsNullOrWhiteSpace(movieName)) { return null; }
+            try {
+                var searchUrl = $"https://kinogo.media/search/{Uri.EscapeDataString(movieName)}/";
+                var (status, body) = CurlImpersonateClient.Request(searchUrl, new Dictionary<string, string> {
+                    ["user-agent"] = userAgent,
+                    ["referer"] = "https://kinogo.media/",
+                    ["accept-language"] = "ru-RU",
+                });
+                if (status < 200 || status >= 300) { return null; }
+                var html = Encoding.UTF8.GetString(body);
+                // find the first movie page link
+                var movieMatch = Regex.Match(html, @"href=""(https://kinogo\.media/\d+-[^""]+\.html)""");
+                if (!movieMatch.Success) { return null; }
+                var movieUrl = movieMatch.Groups[1].Value;
+                // fetch the movie page and extract alloha iframe srcs
+                var (mStatus, mBody) = CurlImpersonateClient.Request(movieUrl, new Dictionary<string, string> {
+                    ["user-agent"] = userAgent,
+                    ["referer"] = "https://kinogo.media/",
+                    ["accept-language"] = "ru-RU",
+                });
+                if (mStatus < 200 || mStatus >= 300) { return null; }
+                var movieHtml = Encoding.UTF8.GetString(mBody);
+                // find iframe src matching alloha player host patterns
+                foreach (Match m in Regex.Matches(movieHtml, @"src=""(https://[^""]+(?:standoffyc|allarknow|stravers|alloha|userplay|play-revers)\.com[^""]*|https://[^""]+(?:standoffyc|allarknow|stravers)\.live[^""]*)""")) {
+                    var src = m.Groups[1].Value;
+                    if (src.Contains("token_movie=", StringComparison.Ordinal)) { return src; }
+                }
+            } catch (HttpRequestException) { /* kinogo.media might be down or region-blocked */ }
+            return null;
         }
 
         // pure-http mint: the catalog's embed url is a *dynamic* player node (rotating host). GET
@@ -233,8 +278,26 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // then POST /stat (load=links) followed by the one-shot POST /bnsi/movies/{actId} with the
         // viewporti-derived borth. the token must be the one in the embed url's query; /bnsi 404s
         // if sec-fetch-* headers are present or accept-language deviates from `ru-RU`.
-        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, CancellationToken cancellationToken) {
+        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, string? kinogoIframeUrl, CancellationToken cancellationToken) {
             var candidates = new List<(string PageUrl, string Origin, string Token)>();
+
+            // primary candidate: the kinogo.media embed iframe — carries the exact host + token
+            // + block the browser uses. parse token and block dynamically from its query string.
+            if (!string.IsNullOrWhiteSpace(kinogoIframeUrl) && Uri.TryCreate(kinogoIframeUrl, UriKind.Absolute, out var kinogoUri)) {
+                var origin = $"{kinogoUri.Scheme}://{kinogoUri.Host}";
+                var token = embedToken;
+                var block = "US,RU,SG,NL,IN,EE,CA";
+                foreach (var (k, v) in ParseQuery(kinogoUri.Query)) {
+                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
+                    if (k == "block" && !string.IsNullOrWhiteSpace(v)) { block = v; }
+                }
+                var pageUrl = kinogoIframeUrl.Contains("block=", StringComparison.Ordinal)
+                    ? kinogoIframeUrl
+                    : $"{kinogoIframeUrl}&block={block}";
+                candidates.Add((pageUrl, origin, token));
+            }
+
+            // secondary: the catalog API's iframe URL
             if (!string.IsNullOrWhiteSpace(iframeUrl) && Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 var origin = $"{iframeUri.Scheme}://{iframeUri.Host}";
                 var token = embedToken;
@@ -246,13 +309,13 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     : $"{iframeUrl}&block=US,RU,SG,NL,IN,EE,CA";
                 candidates.Add((pageUrl, origin, token));
             }
+
+            // fallback hardcoded player nodes
             candidates.Add(($"{playerHost}/?token_movie={tokenMovie}&token={embedToken}&block=US,RU,SG,NL,IN,EE,CA", playerHost, embedToken));
-            // ability.standoffyc.com is another rotating player node - adding it as a third candidate
-            // increases the chance of landing on a /bnsi node whose CDN assignment has working masters
             candidates.Add(("https://ability.standoffyc.com/?token_movie=" + tokenMovie + "&token=" + embedToken + "&block=US,RU,SG,NL,IN,EE,CA", "https://ability.standoffyc.com", embedToken));
 
-            // the edge fleet round-robins and rotates health fast — be aggressive: 5 rounds × 3
-            // candidates, 500ms between rounds, so we get ~15 /bnsi shots at a working node
+            // the edge fleet round-robins and rotates health fast — be aggressive: 5 rounds × up to
+            // 4 candidates (kinogo embed, catalog embed, two fallback nodes), 500ms between rounds
             for (var round = 0; round < 5; round++) {
                 foreach (var (pageUrl, origin, token) in candidates) {
                     var session = await MintOnAsync(pageUrl, origin, token, tokenMovie, cancellationToken);
@@ -386,6 +449,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         async Task<string?> ExtractBearerBlobAsync(string pageHtml, string origin, string pageUrl, CancellationToken cancellationToken) {
             var match = Regex.Match(pageHtml, @"app\.[a-f0-9]{6,}\.js");
             if (!match.Success) { return null; }
+            var bundleHash = match.Value.Replace("app.", "").Replace(".js", "");
+            if (!string.Equals(bundleHash, knownBundleHash, StringComparison.OrdinalIgnoreCase)) {
+                logger.LogWarning("Alloha: player bundle {Hash} differs from known {Known} - EgP/GzP viewporti permutations may be stale", bundleHash, knownBundleHash);
+            }
             var bundleUrl = $"{origin}/build/{match.Value}";
             try {
                 var response = CurlImpersonateClient.Request(bundleUrl, DocHeaders(pageUrl));
