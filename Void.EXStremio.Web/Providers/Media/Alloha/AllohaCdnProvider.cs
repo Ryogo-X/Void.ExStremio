@@ -29,8 +29,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         const string kpPrefix = "kp";
 
         const string apiBaseUri = "https://api.alloha.tv/";
-        // catalog token: returns seasons + translation_iframe for serials, token_movie for movies
-        const string catalogToken = "04941a9a3ca3ac16e2b4327347bbc1";
+        // single partner token used for both the catalog API call and the fallback-node mint pages.
+        // catalogToken (04941a9a…, alloha's server-side master key) and embedToken (17b680b1…,
+        // kinogo's key, exposed client-side in the embed iframe src) are interchangeable for the
+        // catalog (verified live: both answer identically). embedToken is the client-visible one,
+        // so we keep just this constant. the catalog response's own iframe carries its token param,
+        // parsed dynamically for the mint
         const string embedToken = "17b680b1b3b643b62ab92e2916abf3";
         const string playerHost = "https://assistant.allarknow.online";
         const string userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36";
@@ -201,7 +205,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var param = id.StartsWith(kpPrefix)
                 ? $"kp={id.Substring(kpPrefix.Length)}"
                 : $"imdb={Uri.EscapeDataString(id)}";
-            var url = $"{apiBaseUri}?token={catalogToken}&{param}";
+            var url = $"{apiBaseUri}?token={embedToken}&{param}";
 
             var (status, body) = CurlImpersonateClient.Request(url, new Dictionary<string, string> {
                 ["user-agent"] = userAgent,
