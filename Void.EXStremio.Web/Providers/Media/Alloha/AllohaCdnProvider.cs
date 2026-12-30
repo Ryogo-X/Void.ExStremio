@@ -78,6 +78,15 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // stable stretch and the real shot is likely to land 200 too (the edge flips on a seconds
         // scale; two probes ~15s apart both 200 means the stretch is holding)
         const int mintStabilityProbes = 2;
+        // the catalog API only ever hands out assistant.standoffyc.com (86/86 titles), which flips
+        // 200/404 on a seconds scale. give it a short budget, then fall back to the stable kinogo
+        // nodes (stravers.live 48/48 embeds, allarknow.online) - the catalog's token_movie serves on
+        // any alloha player domain (verified fungible), so the fallback mints the same title
+        const int catalogMaxAttempts = 6;
+        static readonly string[] fallbackNodeOrigins = [
+            "https://assistant.stravers.live",
+            "https://assistant.allarknow.online",
+        ];
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -290,14 +299,28 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
             }
-            var origin = $"{iframeUri.Scheme}://{iframeUri.Host}";
+            var catalogOrigin = $"{iframeUri.Scheme}://{iframeUri.Host}";
             var token = embedToken;
             foreach (var (k, v) in ParseQuery(iframeUri.Query)) {
                 if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
             }
-            var session = await MintOnAsync(iframeUrl, origin, token, allohaReferer, tokenMovie, cancellationToken);
-            if (session != null) { return session; }
-            throw new InvalidOperationException($"Alloha: /bnsi never answered 200 on {origin}");
+
+            // ordered candidates: the catalog's dynamic host first (short budget - it flips), then
+            // the stable fallback nodes, each tried once and deduped against the catalog host
+            var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { catalogOrigin };
+            var candidates = new List<(string Origin, string Token, int MaxAttempts)> {
+                (catalogOrigin, token, catalogMaxAttempts),
+            };
+            foreach (var fb in fallbackNodeOrigins) {
+                if (tried.Add(fb)) { candidates.Add((fb, embedToken, mintMaxAttempts)); }
+            }
+
+            foreach (var (origin, candToken, maxAttempts) in candidates) {
+                var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}";
+                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, maxAttempts, cancellationToken);
+                if (session != null) { return session; }
+            }
+            throw new InvalidOperationException("Alloha: /bnsi never answered 200 on any candidate node");
         }
 
         // exact document headers for the player page GET; referer passes the iframe guard
@@ -351,11 +374,11 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // loadId. the first real shot therefore lands only after a confirmed-200 probe, which is the
         // deterministic path to a first-try mint. a probe 404 means the node is down: delay and
         // re-probe. the loadId is one-shot, so every shot uses a fresh page GET.
-        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
+        async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, int maxAttempts, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
             var consecutiveProbe200 = 0;
-            for (var cycle = 0; cycle < mintMaxAttempts; cycle++) {
+            for (var cycle = 0; cycle < maxAttempts; cycle++) {
                 if (cycle > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
 
                 // probe page GET -> fresh loadId
