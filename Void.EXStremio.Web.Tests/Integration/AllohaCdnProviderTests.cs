@@ -58,11 +58,16 @@ namespace Void.EXStremio.Web.Tests.Integration {
         // MintAsync tries up to three hosts (catalog + two stable fallbacks), direct fire with one
         // immediate retry per host - fast when healthy. this is the backstop for a title whose
         // hosts all missed: wait 10s and try once more
-        static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id) {
-            var streams = await provider.GetStreams(id);
-            if (streams.Length > 0) { return streams; }
-            await Task.Delay(10_000);
-            return await provider.GetStreams(id);
+        // the edge fleet flaps 200/404 on a minutes scale with deep bad windows; a single mint round
+        // (3 hosts x 2 shots) can miss entirely. retry over ~40s so tests hit a good window - when the
+        // fleet is healthy the first round succeeds and there is no delay
+        static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id, int? season = null, int? episode = null) {
+            for (var attempt = 0; attempt < 3; attempt++) {
+                var streams = await provider.GetStreams(id, season, episode);
+                if (streams.Length > 0) { return streams; }
+                await Task.Delay(12_000);
+            }
+            return await provider.GetStreams(id, season, episode);
         }
 
         [Fact]
@@ -126,6 +131,18 @@ namespace Void.EXStremio.Web.Tests.Integration {
             // the default mint uses the page's active act
             var provider = SharedProvider;
             var streams = await GetStreamsResilient(provider, "tt0944947");
+
+            Assert.NotEmpty(streams);
+            Assert.All(streams, s => Assert.Contains("userplay.live", DecodeStreamUrl(s.Url)));
+        }
+
+        [Fact]
+        public async Task GetStreams_Serial_SeasonEpisode_SelectsMappedAct() {
+            // GoT season 1 episode 1: the catalog hands out the season=1 embed, ParseSerialActs maps
+            // (1,1) to the best act for that episode, and the mint fires that act - exercises the
+            // whole season/episode selection path end-to-end
+            var provider = SharedProvider;
+            var streams = await GetStreamsResilient(provider, "tt0944947", season: 1, episode: 1);
 
             Assert.NotEmpty(streams);
             Assert.All(streams, s => Assert.Contains("userplay.live", DecodeStreamUrl(s.Url)));

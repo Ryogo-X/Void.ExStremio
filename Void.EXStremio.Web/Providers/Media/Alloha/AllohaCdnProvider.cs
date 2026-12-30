@@ -329,8 +329,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 if (tried.Add(fb)) { candidates.Add((fb, embedToken)); }
             }
 
+            // carry the season/episode into the player page url so the page context (active act,
+            // loadId/refToken) matches the episode act we mint - firing an episode act on a page
+            // whose context is a different episode 404s
+            var episodeParams = season.HasValue ? $"&season={season.Value}" : "";
+            if (episode.HasValue) { episodeParams += $"&episode={episode.Value}"; }
+
             foreach (var (origin, candToken) in candidates) {
-                var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}";
+                var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}{episodeParams}";
                 var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, season, episode, cancellationToken);
                 if (session != null) { return session; }
             }
@@ -436,12 +442,19 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 var cap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, "mint");
                 if (cap == null) { return null; }
 
-                // series: pick the act for the requested season/episode from the page's fileList map;
-                // movies (or an unmapped episode): the page's active act
+                // series: shot 0 fires the page's active act - the page context (loadId/refToken) was
+                // generated for it, so it is the context-consistent choice. shot 1 (the retry) falls
+                // back to the best-quality act mapped for the requested season/episode from fileList,
+                // which the page's own active may not pick. movies / unmapped episodes: active both shots
                 var actId = cap.ActId;
-                if (season.HasValue && episode.HasValue && cap.SerialActs.TryGetValue((season.Value, episode.Value), out var mappedAct)) {
-                    actId = mappedAct.ToString();
-                    logger.LogInformation("Alloha: series act {ActId} selected for season {Season} episode {Episode} ({Origin})", actId, season, episode, origin);
+                var mappedActId = season.HasValue && episode.HasValue && cap.SerialActs.TryGetValue((season.Value, episode.Value), out var mapped)
+                    ? mapped.ToString()
+                    : null;
+                if (shot == 1 && mappedActId != null && mappedActId != actId) {
+                    actId = mappedActId;
+                    logger.LogInformation("Alloha: retrying with mapped series act {ActId} for season {Season} episode {Episode} ({Origin})", actId, season, episode, origin);
+                } else if (season.HasValue && episode.HasValue) {
+                    logger.LogInformation("Alloha: series act {ActId} (active) for season {Season} episode {Episode} ({Origin})", actId, season, episode, origin);
                 }
 
                 var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
