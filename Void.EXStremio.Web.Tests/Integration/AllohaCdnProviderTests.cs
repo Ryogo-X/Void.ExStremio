@@ -135,7 +135,9 @@ namespace Void.EXStremio.Web.Tests.Integration {
         public void ParseSerialActs_ExtractsBestActPerEpisode() {
             // deterministic, no network: the page's fileList JSON maps season->episode->translation->act;
             // ParseSerialActs picks the best act per (season, episode) by uhd then id_quality
-            var html = "const fileList = JSON.parse('{\"type\":\"serial\",\"active\":{\"id\":889443},\"all\":{\"1\":{\"10\":{\"t66\":{\"id\":882797,\"uhd\":1,\"id_quality\":1},\"t34\":{\"id\":883509,\"uhd\":0,\"id_quality\":2}},\"1\":{\"t66\":{\"id\":1477415,\"uhd\":1,\"id_quality\":7}}}}}')";
+            // the real page carries several JSON.parse('{...}') calls - mediaMetadata first - so the
+            // parser must anchor on the fileList assignment, not grab the first JSON
+            var html = "const mediaMetadata = JSON.parse('{\"poster\":\"x\"}');const controls = JSON.parse('{\"ads\":1}');const fileList = JSON.parse('{\"type\":\"serial\",\"active\":{\"id\":889443},\"all\":{\"1\":{\"10\":{\"t66\":{\"id\":882797,\"uhd\":1,\"id_quality\":1},\"t34\":{\"id\":883509,\"uhd\":0,\"id_quality\":2}},\"1\":{\"t66\":{\"id\":1477415,\"uhd\":1,\"id_quality\":7}}}}}')";
             var map = AllohaCdnProvider.ParseSerialActs(html);
 
             Assert.Equal(2, map.Count);

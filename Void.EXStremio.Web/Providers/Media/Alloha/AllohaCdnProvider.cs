@@ -368,7 +368,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // season -> episode -> translationId -> act object. pick the best act per (season, episode).
         internal static Dictionary<(int Season, int Episode), int> ParseSerialActs(string html) {
             var map = new Dictionary<(int Season, int Episode), int>();
-            var m = Regex.Match(html, "JSON\\.parse\\('(\\{.*?\\})'\\)", RegexOptions.Singleline);
+            // anchor on the fileList assignment: the page carries several JSON.parse('{...}')
+            // calls (mediaMetadata first), an unanchored match grabs the wrong one
+            var m = Regex.Match(html, "fileList\\s*=\\s*JSON\\.parse\\('(\\{.*?\\})'\\)", RegexOptions.Singleline);
             if (!m.Success) { return map; }
             try {
                 using var doc = JsonDocument.Parse(m.Groups[1].Value);
