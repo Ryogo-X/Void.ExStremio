@@ -10,9 +10,15 @@ using Void.EXStremio.Web.Providers.Media.Alloha;
 using Void.EXStremio.Web.Utility;
 
 namespace Void.EXStremio.Web.Tests.Integration {
+    // the edge burns a per-IP /bnsi quota (~dozens of shots per window, minutes long); parallel
+    // tests minting simultaneously burn it and all fail. serialize so each test gets a clean budget
+    [CollectionDefinition("AllohaSerial")]
+    public class AllohaSerialCollection { }
+
     // Integration tests: mint a real alloha session over pure http (api.alloha.tv catalog ->
     // token_movie -> player page viewporti/actId -> /bnsi hls ladder) and assert the emitted
     // stream urls. The mint retries the round-robining edge fleet, so keep the cases lean.
+    [Collection("AllohaSerial")]
     public class AllohaCdnProviderTests {
         static readonly IHttpClientFactory httpClientFactory = CreateHttpClientFactory();
 

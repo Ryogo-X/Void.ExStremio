@@ -122,7 +122,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
-                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, catalog.Value.TranslationUrls, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
                 return [];
@@ -197,7 +197,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // the catalog hands back the token_movie plus the *dynamic* player embed url (a rotating
         // node host + the catalog token in its query); the embed url is the player page we mint on
-        async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, CancellationToken cancellationToken) {
+        async Task<(string? TokenMovie, string? IframeUrl, string? Name, List<string> TranslationUrls)?> FetchCatalogAsync(string id, CancellationToken cancellationToken) {
             var param = id.StartsWith(kpPrefix)
                 ? $"kp={id.Substring(kpPrefix.Length)}"
                 : $"imdb={Uri.EscapeDataString(id)}";
@@ -228,7 +228,17 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 }
             }
             if (string.IsNullOrWhiteSpace(tokenMovie)) { return null; }
-            return (tokenMovie, iframe, api?.Data?.Name);
+            // translation iframes are dynamic mint candidates too - usually the same host as the
+            // main embed, but not always; collect the distinct ones
+            var translationUrls = new List<string>();
+            if (api?.Data?.TranslationIframe != null) {
+                foreach (var t in api.Data.TranslationIframe.Values) {
+                    if (!string.IsNullOrWhiteSpace(t.Iframe) && !translationUrls.Contains(t.Iframe, StringComparer.Ordinal)) {
+                        translationUrls.Add(t.Iframe);
+                    }
+                }
+            }
+            return (tokenMovie, iframe, api?.Data?.Name, translationUrls);
         }
 
         // pure-http mint: the catalog's embed url is a *dynamic* player node (rotating host). GET
@@ -239,7 +249,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // (verified live: alloha.tv and kinogo.media referers both get the full page, no referer gets
         // the stub). /bnsi 404s if sec-fetch-* headers are present or accept-language deviates from
         // `ru-RU`.
-        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, CancellationToken cancellationToken) {
+        async Task<AllohaSession> MintAsync(string tokenMovie, string? iframeUrl, List<string> translationUrls, CancellationToken cancellationToken) {
             var candidates = new List<(string PageUrl, string Origin, string Token, string Referer)>();
 
             // primary candidate: the catalog API's dynamic embed url - the same node the browser
@@ -256,7 +266,26 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 candidates.Add((pageUrl, origin, token, "https://alloha.tv/"));
             }
 
-            // fallback player nodes - only reached when the catalog embed fails to mint
+            // dynamic fallbacks: translation iframes from the catalog response (distinct hosts only,
+            // capped to keep the per-IP shot budget lean)
+            var addedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (candidates.Count > 0) { addedHosts.Add(new Uri(candidates[0].PageUrl).Host); }
+            foreach (var tUrl in translationUrls.Take(4)) {
+                if (!Uri.TryCreate(tUrl, UriKind.Absolute, out var tUri)) { continue; }
+                if (!addedHosts.Add(tUri.Host)) { continue; }
+                var token = embedToken;
+                foreach (var (k, v) in ParseQuery(tUri.Query)) {
+                    if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
+                }
+                var pageUrl = tUrl.Contains("block=", StringComparison.Ordinal) ? tUrl : $"{tUrl}&block=US,RU,SG,NL,IN,EE,CA";
+                candidates.Add((pageUrl, $"{tUri.Scheme}://{tUri.Host}", token, "https://alloha.tv/"));
+                if (candidates.Count >= 3) { break; }
+            }
+
+            // last-resort hardcoded nodes - verified working (ability.standoffyc.com minted kp301
+            // when the catalog host 404'd twice). no dynamic source exists: the player page, the
+            // app bundle, the catalog response and the alloha.tv site all carry zero host strings
+            // (verified live), the fleet is server-assigned per title with no rotation
             candidates.Add(($"{playerHost}/?token_movie={tokenMovie}&token={embedToken}&block=US,RU,SG,NL,IN,EE,CA", playerHost, embedToken, "https://kinogo.media/"));
             candidates.Add(("https://ability.standoffyc.com/?token_movie=" + tokenMovie + "&token=" + embedToken + "&block=US,RU,SG,NL,IN,EE,CA", "https://ability.standoffyc.com", embedToken, "https://kinogo.media/"));
 
