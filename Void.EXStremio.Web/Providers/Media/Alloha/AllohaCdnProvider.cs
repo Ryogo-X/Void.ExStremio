@@ -72,8 +72,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // 200x6 starting ~40s later; a bad stretch reached 2m47s once). spaced retries with a fresh
         // page GET (fresh one-shot loadId) catch the 200 state; 8 attempts x 15s = 120s internal
         // coverage per GetStreams call
-        const int mintMaxAttempts = 8;
-        const int mintRetryDelaySeconds = 15;
+        const int mintMaxAttempts = 30;
+        const int mintRetryDelaySeconds = 5;
+        // require this many consecutive probe 200s before firing the real shot, so the node is in a
+        // stable stretch and the real shot is likely to land 200 too (the edge flips on a seconds
+        // scale; two probes ~15s apart both 200 means the stretch is holding)
+        const int mintStabilityProbes = 2;
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -158,11 +162,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
-            // the catalog API hands back exactly one iframe url per title - that host is the mint
-            // node, parsed dynamically. no kinogo page fetch, no fallback hosts. the node flips
-            // 200/404 on identical requests within tens of seconds, so MintOnAsync retries with a
-            // fresh page GET / loadId. only the deterministic catalog miss is cached negative;
-            // transient mint failures and empty ladders are not, so a retry re-mints cleanly
+            // mint on the catalog API's own iframe host (parsed dynamically, no hardcoded node).
+            // MintOnAsync probe-then-fires with a stability gate and retries on a fresh page GET /
+            // loadId. only the deterministic catalog miss is cached negative; transient failures are not
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
             try {
@@ -276,13 +278,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return (tokenMovie, iframe, api?.Data?.Name);
         }
 
-        // pure-http mint, single source: the catalog API's iframe url is the one player node. parse
-        // origin + token from its query string, GET the page with the exact browser document headers
-        // (the iframe guard 404-stubs a referer-less open; `referer: https://alloha.tv/` gets the full
-        // page), parse viewporti/refToken/loadId/actId, then the one-shot /bnsi with the
-        // viewporti-derived borth and same-origin sec-fetch headers (the browser's in-page fetch is
-        // same-origin on the player host). the node has short per-IP 404 windows, so MintOnAsync
-        // retries with a fresh page GET / loadId before giving up.
+        // pure-http mint on the catalog API's own iframe host. the catalog hands back a dynamic
+        // player embed url per title; parse origin + token from its query string and mint there -
+        // no hardcoded node. the nodes are fungible (the catalog's token_movie serves on any alloha
+        // player domain), so the catalog's assignment is as good as any. GET the player page with
+        // the exact browser document headers (referer passes the iframe guard), parse
+        // viewporti/refToken/loadId/actId, then probe-then-fire the one-shot /bnsi with the
+        // viewporti-derived borth and same-origin sec-fetch headers. MintOnAsync retries with a
+        // fresh page GET / loadId on a 404.
         async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, CancellationToken cancellationToken) {
             if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
@@ -292,8 +295,6 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             foreach (var (k, v) in ParseQuery(iframeUri.Query)) {
                 if (k == "token" && !string.IsNullOrWhiteSpace(v)) { token = v; }
             }
-            // the catalog iframe url is used verbatim - no block param appended (verified: the
-            // page and /bnsi answer identically with and without it)
             var session = await MintOnAsync(iframeUrl, origin, token, allohaReferer, tokenMovie, cancellationToken);
             if (session != null) { return session; }
             throw new InvalidOperationException($"Alloha: /bnsi never answered 200 on {origin}");
@@ -353,12 +354,13 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
+            var consecutiveProbe200 = 0;
             for (var cycle = 0; cycle < mintMaxAttempts; cycle++) {
                 if (cycle > 0) { await Task.Delay(TimeSpan.FromSeconds(mintRetryDelaySeconds), cancellationToken); }
 
                 // probe page GET -> fresh loadId
                 PlayerParams? probeCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "probe");
-                if (probeCap == null) { continue; }
+                if (probeCap == null) { consecutiveProbe200 = 0; continue; }
 
                 var fpHex = ResolveFpHex(origin);
                 var probeBorth = BuildBorthFromViewporti(fpHex, probeCap.Viewporti);
@@ -369,11 +371,19 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     probeStatus = probe.Status;
                     logger.LogInformation("Alloha: probe /bnsi cycle {Cycle} -> {Status} ({Origin})", cycle, probeStatus, origin);
                 } catch (HttpRequestException) {
+                    consecutiveProbe200 = 0;
                     continue;
                 }
-                if (probeStatus < 200 || probeStatus >= 300) { continue; }
+                if (probeStatus < 200 || probeStatus >= 300) { consecutiveProbe200 = 0; continue; }
 
-                // node confirmed live at this instant -> fresh page GET, real /bnsi on a fresh loadId
+                consecutiveProbe200++;
+                // stability gate: only fire the real shot once the node has answered 200 on this
+                // many consecutive probes - the edge flips on a seconds scale, so a single 200 probe
+                // doesn't guarantee the next shot lands 200; two probes ~15s apart both 200 means the
+                // stretch is holding and the real shot is likely to land too
+                if (consecutiveProbe200 < mintStabilityProbes) { continue; }
+
+                // node confirmed stable -> fresh page GET, real /bnsi on a fresh loadId
                 PlayerParams? realCap = await FetchPageAsync(pageUrl, origin, referer, cancellationToken, cycle, "real");
                 if (realCap == null) { continue; }
 
