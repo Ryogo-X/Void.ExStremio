@@ -16,12 +16,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
     //
     // the whole chain is pure http over libcurl-impersonate (chrome154 fingerprint - the edge gate
     // rejects .NET Schannel ClientHellos): api.alloha.tv -> dynamic player embed url ->
-    // GET that page -> viewporti/refToken/loadId/actId from the html -> POST /stat (load=links) ->
-    // POST /bnsi/movies/{actId}. the borth header is `{fpHex}|perm(perm(viewporti, egP), gzP)`
-    // (byte-exact match to the player bundle's gE/gg/gz shuffle of its viewporti meta tag).
-    // the gate is strict about headers (accept-language must be exactly `ru-RU` and no
-    // `sec-fetch-*` headers on the page/stat/bnsi requests) and about the token matching the
-    // embed url's own `token` query param; with those right, every node answers 200.
+    // GET that page -> viewporti/refToken/loadId/actId from the html -> POST /bnsi/movies/{actId}.
+    // the borth header is `{fpHex}|perm(perm(viewporti, egP), gzP)` (byte-exact match to the player
+    // bundle's gE/gg/gz shuffle of its viewporti meta tag). the gate is strict about headers
+    // (accept-language exactly `ru-RU`, same-origin sec-fetch on the xhr) and about the token
+    // matching the embed url's own `token` query param. the node flips 200/404 on identical
+    // requests within tens of seconds; spaced fresh-loadId retries catch the 200 state.
     // /bnsi returns the hls ladder; master/variant/segment fetch carries a static
     // `authorizations: Bearer` blob + `accepts-controls` + a regenerated borth.
     class AllohaCdnProvider : MediaProviderBase, IMediaProvider {
@@ -63,17 +63,17 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         const string cdnAcceptLanguage = "en-US,en;q=0.9";
 
         // player node routes
-        const string statRoute = "/stat";
         const string bnsiMoviesRoute = "/bnsi/movies/";
         const string buildRoute = "/build/";
 
         // cdn playback route back through this provider
         const string streamPlayRoute = "/stream/play";
         // the player node flips 200/404 on identical requests (measured: 404x3 at 1s spacing, then
-        // 200x6 starting ~40s later, same host same params). within seconds it is stable, so spaced
-        // retries with a fresh page GET (fresh one-shot loadId) catch the 200 state deterministically
-        const int mintMaxAttempts = 6;
-        const int mintRetryDelaySeconds = 10;
+        // 200x6 starting ~40s later; a bad stretch reached 2m47s once). spaced retries with a fresh
+        // page GET (fresh one-shot loadId) catch the 200 state; 8 attempts x 15s = 120s internal
+        // coverage per GetStreams call
+        const int mintMaxAttempts = 8;
+        const int mintRetryDelaySeconds = 15;
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -82,12 +82,8 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // node serves a different bundle the permutations may be stale - log loudly so rotation is
         // visible instead of silently minting a wrong borth
         const string knownBundleHash = "56333d54";
-        // the borth fingerprint hex (sha256(canvas||webglRenderer||audioFingerprint)) verified live
-        // on verifiedFpHost; unknown hosts fall back to a stable per-host derivation
-        // (borth is telemetry - the edge answers /bnsi without it)
-        const string verifiedFpHost = "assistant.allarknow.online";
-        const string verifiedFpHex = "4daa90e8e64cc7b5fac312e929611163f92a08777c1c8dd6faa43c2e8c688574";
-        // salt for the per-host fallback borth hex derivation
+        // the borth fingerprint hex is derived per host (sha256 of the host); borth is telemetry -
+        // the edge answers /bnsi without the right value, so a stable derivation costs nothing
         const string borthSalt = "alloha:borth:";
         // the player bundle's gE/gg/gz shuffle turns <meta name=viewporti> into the borth payload:
         // two 88-entry permutations recovered from app.56333d54.js, verified against a live borth
@@ -117,14 +113,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             get { return serviceName; }
         }
 
-        // the borth fingerprint hex for a host: the verified one where known, else a stable
-        // per-host derivation (borth is telemetry - the edge answers without it)
+        // the borth fingerprint hex for a host: always derived from the host, no hardcoded values
         static string ResolveFpHex(string origin) {
             var host = Uri.TryCreate(origin, UriKind.Absolute, out var u) ? u.Host : origin;
-            return host switch {
-                verifiedFpHost => verifiedFpHex,
-                _ => ComputeBorthHex(host)
-            };
+            return ComputeBorthHex(host);
         }
 
         static string ComputeBorthHex(string appBundleName) {
@@ -286,7 +278,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // pure-http mint, single source: the catalog API's iframe url is the one player node. parse
         // origin + token from its query string, GET the page with the exact browser document headers
         // (the iframe guard 404-stubs a referer-less open; `referer: https://alloha.tv/` gets the full
-        // page), parse viewporti/refToken/loadId/actId, POST /stat then the one-shot /bnsi with the
+        // page), parse viewporti/refToken/loadId/actId, then the one-shot /bnsi with the
         // viewporti-derived borth and same-origin sec-fetch headers (the browser's in-page fetch is
         // same-origin on the player host). the node has short per-IP 404 windows, so MintOnAsync
         // retries with a fresh page GET / loadId before giving up.
@@ -350,10 +342,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return new PlayerParams(vp, rf, ld, ac, html);
         }
 
-        // mint sequence per attempt: GET the player page, parse params, prime the node with /stat,
-        // then exactly ONE /bnsi per loadId - the loadId is one-shot (verified live: first /bnsi per
-        // loadId answers 200, every repeat with the same loadId 404s), so a retry must re-GET the
-        // page for a fresh loadId rather than re-firing the dead one
+        // mint sequence per attempt: GET the player page, parse params, then exactly ONE /bnsi per
+        // loadId - the loadId is one-shot (verified live: first /bnsi per loadId answers 200, every
+        // repeat with the same loadId 404s), so a retry must re-GET the page for a fresh loadId
+        // rather than re-firing the dead one
         async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
@@ -385,17 +377,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 var fpHex = ResolveFpHex(origin);
                 var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
 
-                // the player prefetches the link list via POST /stat (load=links) before /bnsi; the
-                // domain param travels with the embed's own referer origin (double-encoded, as the
-                // player sends it). /stat 200 correlates with the /bnsi 200 - it primes the node
-                var statDomain = Uri.EscapeDataString(Uri.EscapeDataString(referer));
-                var ms = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100, 3000);
-                try {
-                    var stat = CurlImpersonateClient.Request($"{origin}{statRoute}", XhrHeaders(origin, pageUrl, borth),
-                        $"id={cap.ActId}&token_movie={tokenMovie}&token={token}&domain={statDomain}&type=m&ab=false&load=links&lid={cap.Lid}&ms={ms}");
-                    logger.LogInformation("Alloha: /stat -> {Status} ({Origin})", stat.Status, origin);
-                } catch (HttpRequestException) { /* telemetry - ignore */ }
-
+                // no /stat: proven unnecessary (interleaved stat/no-stat on the same host answered
+                // 200x10 both arms). the browser's player sends it as a link-list prefetch; we go
+                // straight to the one-shot /bnsi
                 var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
                 try {
                     var response = CurlImpersonateClient.Request($"{origin}{bnsiMoviesRoute}{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
