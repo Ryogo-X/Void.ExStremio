@@ -45,16 +45,14 @@ namespace Void.EXStremio.Web.Tests.Integration {
             return Encoding.UTF8.GetString(Convert.FromBase64String(Uri.UnescapeDataString(encoded)));
         }
 
-        // the alloha edge fleet rotates health fast and /bnsi 404s whole-fleet for minutes at a
-        // time — retry GetStreams up to `attempts` times before giving up, so a transient outage
-        // doesn't fail the test
-        static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id, int attempts = 4) {
-            for (var i = 0; i < attempts; i++) {
-                var streams = await provider.GetStreams(id);
-                if (streams.Length > 0) { return streams; }
-                if (i < attempts - 1) { await Task.Delay(2000); }
-            }
-            return await provider.GetStreams(id); // final attempt, let it fail naturally
+        // the edge burns a per-IP /bnsi quota: after ~dozens of shots everything 404s until the
+        // window slides (minutes). the provider caches negatives for 1 min, so retries only help
+        // spaced beyond that — two attempts, 75s apart
+        static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id) {
+            var streams = await provider.GetStreams(id);
+            if (streams.Length > 0) { return streams; }
+            await Task.Delay(75_000);
+            return await provider.GetStreams(id);
         }
 
         [Fact]

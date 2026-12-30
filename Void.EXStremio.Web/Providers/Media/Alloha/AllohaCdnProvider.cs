@@ -115,49 +115,46 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 return [];
             }
 
-            // mint + validate: individual userplay/play-revers edge nodes fail token_decrypt (403)
-            // for a given title while sibling nodes serve it fine, and node health rotates over time.
-            // probe each track's master across all qualities and both primary/fallback urls, and
-            // re-mint until at least one track resolves on a working node.
+            // the edge burns a per-IP /bnsi quota (~dozens of shots per window); a 5-round x 3-candidate
+            // ladder exhausts it in one call and poisons every subsequent title. browser parity is one
+            // page GET + one /bnsi per playback: single pass over candidates, one fresh-loadId attempt
+            // each (<=3 shots per GetStreams), negative result cached so we don't re-burn immediately
             AllohaSession session = null!;
             var working = new List<(AllohaHlsSource Track, string MasterUrl, int Quality)>();
-            for (var round = 0; round < 3; round++) {
-                try {
-                    session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
-                } catch (Exception ex) {
-                    logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
-                    return [];
-                }
-                if (session.HlsSource == null || session.HlsSource.Length == 0) { continue; }
+            try {
+                session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, cancellationToken);
+            } catch (Exception ex) {
+                logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
+                return [];
+            }
+            if (session.HlsSource == null || session.HlsSource.Length == 0) {
+                cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
+                return [];
+            }
 
-                working = [];
-                foreach (var track in session.HlsSource) {
-                    if (track.Quality == null || track.Quality.Count == 0) { continue; }
-                    // try each quality level (highest first), and for each quality try both the
-                    // primary (userplay) and fallback (play-revers) urls - a broken primary node
-                    // may have a working fallback, and lower qualities may route to different nodes
-                    var sortedKeys = track.Quality.Keys
-                        .OrderByDescending(k => int.TryParse(k, out var h) ? h : 0)
-                        .ToList();
-                    bool resolved = false;
-                    foreach (var key in sortedKeys) {
-                        if (resolved) { break; }
-                        var quality = int.TryParse(key, out var q) ? q : 0;
-                        var masterRaw = track.Quality[key]!;
-                        var urls = masterRaw.Contains(" or ", StringComparison.Ordinal)
-                            ? masterRaw.Split(" or ").Select(u => u.Trim()).Where(u => !string.IsNullOrWhiteSpace(u)).ToList()
-                            : new List<string> { masterRaw.Trim() };
-                        foreach (var masterUrl in urls) {
-                            if (await ProbeMasterAsync(masterUrl, session)) {
-                                working.Add((track, masterUrl, quality));
-                                resolved = true;
-                                break;
-                            }
+            // resolve each track on a working master node: try qualities highest-first, and for each
+            // quality the primary (userplay) and fallback (play-revers) urls - one pass, no re-mint
+            foreach (var track in session.HlsSource) {
+                if (track.Quality == null || track.Quality.Count == 0) { continue; }
+                var sortedKeys = track.Quality.Keys
+                    .OrderByDescending(k => int.TryParse(k, out var h) ? h : 0)
+                    .ToList();
+                bool resolved = false;
+                foreach (var key in sortedKeys) {
+                    if (resolved) { break; }
+                    var quality = int.TryParse(key, out var q) ? q : 0;
+                    var masterRaw = track.Quality[key]!;
+                    var urls = masterRaw.Contains(" or ", StringComparison.Ordinal)
+                        ? masterRaw.Split(" or ").Select(u => u.Trim()).Where(u => !string.IsNullOrWhiteSpace(u)).ToList()
+                        : new List<string> { masterRaw.Trim() };
+                    foreach (var masterUrl in urls) {
+                        if (await ProbeMasterAsync(masterUrl, session)) {
+                            working.Add((track, masterUrl, quality));
+                            resolved = true;
+                            break;
                         }
                     }
                 }
-                if (working.Count > 0) { break; }
-                if (round < 2) { await Task.Delay(400, cancellationToken); }
             }
 
             // movies: one stream per voice-over at its top quality. the master uri is the session-
@@ -263,14 +260,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             candidates.Add(($"{playerHost}/?token_movie={tokenMovie}&token={embedToken}&block=US,RU,SG,NL,IN,EE,CA", playerHost, embedToken, "https://kinogo.media/"));
             candidates.Add(("https://ability.standoffyc.com/?token_movie=" + tokenMovie + "&token=" + embedToken + "&block=US,RU,SG,NL,IN,EE,CA", "https://ability.standoffyc.com", embedToken, "https://kinogo.media/"));
 
-            // the edge fleet round-robins and rotates health fast — be aggressive: 5 rounds × up to
-            // 3 candidates, 500ms between rounds
-            for (var round = 0; round < 5; round++) {
-                foreach (var (pageUrl, origin, token, referer) in candidates) {
-                    var session = await MintOnAsync(pageUrl, origin, token, referer, tokenMovie, cancellationToken);
-                    if (session != null) { return session; }
-                }
-                if (round < 4) { await Task.Delay(500, cancellationToken); }
+            // single pass over candidates - catalog embed first (the node the browser gets embedded
+            // in), hardcoded fallback nodes only if it fails. each candidate gets up to 2 fresh-loadId
+            // attempts inside MintOnAsync; total budget <= 6 /bnsi shots per GetStreams
+            foreach (var (pageUrl, origin, token, referer) in candidates) {
+                var session = await MintOnAsync(pageUrl, origin, token, referer, tokenMovie, cancellationToken);
+                if (session != null) { return session; }
             }
             throw new InvalidOperationException("Alloha: /bnsi never answered 200");
         }
@@ -315,78 +310,81 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return new PlayerParams(vp, rf, ld, ac, html);
         }
 
+        // mint sequence per attempt: GET the player page, parse params, prime the node with /stat,
+        // then exactly ONE /bnsi per loadId - the loadId is one-shot (verified live: first /bnsi per
+        // loadId answers 200, every repeat with the same loadId 404s), so a retry must re-GET the
+        // page for a fresh loadId rather than re-firing the dead one
         async Task<AllohaSession?> MintOnAsync(string pageUrl, string origin, string token, string referer, string tokenMovie, CancellationToken cancellationToken) {
             logger.LogInformation("Alloha: minting on {Origin} ({PageUrl})", origin, pageUrl);
 
-            string html;
-            try {
-                var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
-                if (page.Status < 200 || page.Status >= 300) {
-                    logger.LogInformation("Alloha: page GET -> {Status} ({Origin})", page.Status, origin);
+            for (var attempt = 0; attempt < 2; attempt++) {
+                string html;
+                try {
+                    var page = CurlImpersonateClient.Request(pageUrl, DocHeaders(referer));
+                    if (page.Status < 200 || page.Status >= 300) {
+                        logger.LogInformation("Alloha: page GET -> {Status} ({Origin})", page.Status, origin);
+                        return null;
+                    }
+                    html = Encoding.UTF8.GetString(page.Body);
+                } catch (HttpRequestException ex) {
+                    logger.LogWarning(ex, "Alloha: page GET failed for {Origin}", origin);
                     return null;
                 }
-                html = Encoding.UTF8.GetString(page.Body);
-            } catch (HttpRequestException ex) {
-                logger.LogWarning(ex, "Alloha: page GET failed for {Origin}", origin);
-                return null;
-            }
 
-            var cap = ParsePlayerPage(html);
-            if (cap == null) {
-                logger.LogInformation("Alloha: page params missing for {Origin} (len {Len})", origin, html.Length);
-                return null;
-            }
-            logger.LogInformation("Alloha: parsed vp={VpLen} ref={Ref} lid={Lid} act={Act}", cap.Viewporti.Length, cap.Ref, cap.Lid, cap.ActId);
+                var cap = ParsePlayerPage(html);
+                if (cap == null) {
+                    logger.LogInformation("Alloha: page params missing for {Origin} (len {Len})", origin, html.Length);
+                    return null;
+                }
+                logger.LogInformation("Alloha: attempt {Attempt} parsed vp={VpLen} ref={Ref} lid={Lid} act={Act}", attempt, cap.Viewporti.Length, cap.Ref, cap.Lid, cap.ActId);
 
-            var fpHex = ResolveFpHex(origin);
-            var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
+                var fpHex = ResolveFpHex(origin);
+                var borth = BuildBorthFromViewporti(fpHex, cap.Viewporti);
 
-            // the player prefetches the link list via POST /stat (load=links) before /bnsi; the
-            // domain param travels with the embed's own referer origin (double-encoded, as the
-            // player sends it)
-            var statDomain = Uri.EscapeDataString(Uri.EscapeDataString(referer));
-            var ms = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100, 3000);
-            try {
-                var stat = CurlImpersonateClient.Request($"{origin}/stat", XhrHeaders(origin, pageUrl, borth),
-                    $"id={cap.ActId}&token_movie={tokenMovie}&token={token}&domain={statDomain}&type=m&ab=false&load=links&lid={cap.Lid}&ms={ms}");
-                logger.LogInformation("Alloha: /stat -> {Status} ({Origin})", stat.Status, origin);
-            } catch (HttpRequestException) { /* telemetry - ignore */ }
+                // the player prefetches the link list via POST /stat (load=links) before /bnsi; the
+                // domain param travels with the embed's own referer origin (double-encoded, as the
+                // player sends it). /stat 200 correlates with the /bnsi 200 - it primes the node
+                var statDomain = Uri.EscapeDataString(Uri.EscapeDataString(referer));
+                var ms = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100, 3000);
+                try {
+                    var stat = CurlImpersonateClient.Request($"{origin}/stat", XhrHeaders(origin, pageUrl, borth),
+                        $"id={cap.ActId}&token_movie={tokenMovie}&token={token}&domain={statDomain}&type=m&ab=false&load=links&lid={cap.Lid}&ms={ms}");
+                    logger.LogInformation("Alloha: /stat -> {Status} ({Origin})", stat.Status, origin);
+                } catch (HttpRequestException) { /* telemetry - ignore */ }
 
-            var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
-            string? bnsiJson = null;
-            for (var attempt = 0; attempt < 3; attempt++) {
+                var body = $"token={token}&av1=true&autoplay=0&_ref={cap.Ref}&lid={cap.Lid}&audio=&subtitle=";
                 try {
                     var response = CurlImpersonateClient.Request($"{origin}/bnsi/movies/{cap.ActId}", XhrHeaders(origin, pageUrl, borth), body);
                     logger.LogInformation("Alloha: http /bnsi attempt {Attempt} -> {Status} ({Origin})", attempt, response.Status, origin);
-                    if (response.Status < 200 || response.Status >= 300) { continue; }
-                    bnsiJson = Encoding.UTF8.GetString(response.Body);
-                    break;
+                    if (response.Status >= 200 && response.Status < 300) {
+                        var bnsiJson = Encoding.UTF8.GetString(response.Body);
+                        AllohaBnsi? bnsi;
+                        try {
+                            bnsi = JsonSerializer.Deserialize<AllohaBnsi>(bnsiJson, JsonSerializerOptions.Web);
+                        } catch (JsonException) {
+                            return null;
+                        }
+                        if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) { return null; }
+
+                        var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
+                        var session = new AllohaSession {
+                            HlsSource = bnsi.HlsSource,
+                            Authorizations = $"Bearer {bearer ?? bearerBlob}",
+                            AcceptsControls = RandomNumberGeneratorHexString(16),
+                            Referer = pageUrl,
+                            PlayerOrigin = origin,
+                            BorthHex = fpHex,
+                            Viewporti = cap.Viewporti
+                        };
+                        lastSession = session;
+                        return session;
+                    }
                 } catch (HttpRequestException ex) {
                     logger.LogWarning(ex, "Alloha: http /bnsi failed for {Origin}", origin);
                 }
+                // /bnsi 404'd on this loadId - next attempt re-GETs the page for a fresh one
             }
-            if (string.IsNullOrWhiteSpace(bnsiJson)) { return null; }
-
-            AllohaBnsi? bnsi;
-            try {
-                bnsi = JsonSerializer.Deserialize<AllohaBnsi>(bnsiJson, JsonSerializerOptions.Web);
-            } catch (JsonException) {
-                return null;
-            }
-            if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) { return null; }
-
-            var bearer = await ExtractBearerBlobAsync(cap.PageHtml, origin, pageUrl, cancellationToken);
-            var session = new AllohaSession {
-                HlsSource = bnsi.HlsSource,
-                Authorizations = $"Bearer {bearer ?? bearerBlob}",
-                AcceptsControls = RandomNumberGeneratorHexString(16),
-                Referer = pageUrl,
-                PlayerOrigin = origin,
-                BorthHex = fpHex,
-                Viewporti = cap.Viewporti
-            };
-            lastSession = session;
-            return session;
+            return null;
         }
 
         static string RandomNumberGeneratorHexString(int bytes) {
