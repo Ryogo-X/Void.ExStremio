@@ -247,7 +247,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // the catalog hands back the token_movie plus the *dynamic* player embed url (a rotating
         // node host + the catalog token in its query); the embed url is the player page we mint on
-        async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, int? season, CancellationToken cancellationToken) {
+        internal async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, int? season, CancellationToken cancellationToken) {
             var param = id.StartsWith(kpPrefix)
                 ? $"kp={id.Substring(kpPrefix.Length)}"
                 : $"imdb={Uri.EscapeDataString(id)}";
@@ -265,11 +265,15 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             AllohaApi? api;
             try {
                 api = JsonSerializer.Deserialize<AllohaApi>(Encoding.UTF8.GetString(body), JsonSerializerOptions.Web);
-            } catch (JsonException) {
+            } catch (JsonException ex) {
+                logger.LogWarning(ex, "Alloha: catalog for {Id} deserialization failed", id);
                 return null;
             }
 
             var tokenMovie = api?.Data?.TokenMovie;
+            if (string.IsNullOrWhiteSpace(tokenMovie)) {
+                logger.LogWarning("Alloha: catalog for {Id} had no token_movie (data null: {Null})", id, api?.Data == null);
+            }
             // for a specific season, prefer that season's embed (its query carries &season=N, so the
             // player page context - loadId/refToken/active act - matches the episode we mint); then
             // the main embed; then the first translation iframe

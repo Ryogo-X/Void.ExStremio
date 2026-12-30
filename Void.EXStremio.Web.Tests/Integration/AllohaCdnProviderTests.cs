@@ -132,6 +132,22 @@ namespace Void.EXStremio.Web.Tests.Integration {
         }
 
         [Fact]
+        public async Task Catalog_Serial_GameOfThrones_Resolves_WithSeasonIframe() {
+            // fleet-independent: the catalog API resolves GoT by imdb with a token_movie, the main
+            // embed, and a per-season embed carrying &season=N - the leg the mint depends on, tested
+            // separately from the flaky /bnsi edge
+            var provider = SharedProvider;
+            var catalog = await provider.FetchCatalogAsync("tt0944947", 1, CancellationToken.None);
+
+            Assert.NotNull(catalog);
+            Assert.False(string.IsNullOrWhiteSpace(catalog.Value.TokenMovie));
+            Assert.False(string.IsNullOrWhiteSpace(catalog.Value.IframeUrl));
+            Assert.Contains("token_movie=", catalog.Value.IframeUrl);
+            // season=1 embed carries the season param so the page context matches the episode act
+            Assert.Contains("season=1", catalog.Value.IframeUrl);
+        }
+
+        [Fact]
         public void ParseSerialActs_ExtractsBestActPerEpisode() {
             // deterministic, no network: the page's fileList JSON maps season->episode->translation->act;
             // ParseSerialActs picks the best act per (season, episode) by uhd then id_quality

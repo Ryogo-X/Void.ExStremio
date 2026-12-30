@@ -18,7 +18,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha.Models {
         [JsonPropertyName("name")] public string? Name { get; set; }
         [JsonPropertyName("seasons")] public JsonElement? Seasons { get; set; }
         [JsonPropertyName("seasons_count")] public int SeasonsCount { get; set; }
-        [JsonPropertyName("last_episode")] public string? LastEpisode { get; set; }
+        [JsonPropertyName("last_episode")] public int? LastEpisode { get; set; }
     }
 
     class AllohaTranslationIframe {
