@@ -159,7 +159,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var cached = cache.Get<MediaStream[]>(ckStreams);
             if (cached != null) { return cached; }
 
-            var catalog = await FetchCatalogAsync(id, cancellationToken);
+            var catalog = await FetchCatalogAsync(id, season, cancellationToken);
             if (catalog == null || string.IsNullOrWhiteSpace(catalog.Value.TokenMovie)) {
                 cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
                 return [];
@@ -247,7 +247,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         // the catalog hands back the token_movie plus the *dynamic* player embed url (a rotating
         // node host + the catalog token in its query); the embed url is the player page we mint on
-        async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, CancellationToken cancellationToken) {
+        async Task<(string? TokenMovie, string? IframeUrl, string? Name)?> FetchCatalogAsync(string id, int? season, CancellationToken cancellationToken) {
             var param = id.StartsWith(kpPrefix)
                 ? $"kp={id.Substring(kpPrefix.Length)}"
                 : $"imdb={Uri.EscapeDataString(id)}";
@@ -270,8 +270,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             }
 
             var tokenMovie = api?.Data?.TokenMovie;
-            // prefer the main embed; fall back to the first translation iframe, then a constructed url
-            var iframe = api?.Data?.Iframe;
+            // for a specific season, prefer that season's embed (its query carries &season=N, so the
+            // player page context - loadId/refToken/active act - matches the episode we mint); then
+            // the main embed; then the first translation iframe
+            var iframe = ResolveSeasonIframe(api?.Data, season) ?? api?.Data?.Iframe;
             if (string.IsNullOrWhiteSpace(iframe) && api?.Data?.TranslationIframe != null) {
                 foreach (var t in api.Data.TranslationIframe.Values) {
                     if (!string.IsNullOrWhiteSpace(t.Iframe)) { iframe = t.Iframe; break; }
@@ -279,6 +281,21 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             }
             if (string.IsNullOrWhiteSpace(tokenMovie)) { return null; }
             return (tokenMovie, iframe, api?.Data?.Name);
+        }
+
+        // the catalog's seasons map is {"<n>": {"iframe": "...&season=<n>&token=...", ...}}; pull the
+        // iframe for the requested season when present
+        static string? ResolveSeasonIframe(AllohaApiData? data, int? season) {
+            if (data == null || !season.HasValue || data.Seasons == null || data.Seasons.Value.ValueKind != JsonValueKind.Object) {
+                return null;
+            }
+            if (!data.Seasons.Value.TryGetProperty(season.Value.ToString(), out var seasonObj) || seasonObj.ValueKind != JsonValueKind.Object) {
+                return null;
+            }
+            var iframe = seasonObj.TryGetProperty("iframe", out var iframeProp) && iframeProp.ValueKind == JsonValueKind.String
+                ? iframeProp.GetString()
+                : null;
+            return string.IsNullOrWhiteSpace(iframe) ? null : iframe;
         }
 
         // pure-http mint: the catalog API's iframe host is tried first, then the stable fallback
