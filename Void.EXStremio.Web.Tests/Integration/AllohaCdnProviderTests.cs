@@ -59,15 +59,16 @@ namespace Void.EXStremio.Web.Tests.Integration {
         // immediate retry per host - fast when healthy. this is the backstop for a title whose
         // hosts all missed: wait 10s and try once more
         // the edge fleet flaps 200/404 on a minutes scale with deep bad windows; a single mint round
-        // (3 hosts x 2 shots) can miss entirely. retry over ~40s so tests hit a good window - when the
-        // fleet is healthy the first round succeeds and there is no delay
+        // (3 hosts x 2 shots) can miss entirely. 3 attempts total with 5s spacing - worst case ~25-30s;
+        // when the fleet is healthy the first attempt succeeds and there is no delay
         static async Task<MediaStream[]> GetStreamsResilient(AllohaCdnProvider provider, string id, int? season = null, int? episode = null) {
+            var streams = Array.Empty<MediaStream>();
             for (var attempt = 0; attempt < 3; attempt++) {
-                var streams = await provider.GetStreams(id, season, episode);
+                streams = await provider.GetStreams(id, season, episode);
                 if (streams.Length > 0) { return streams; }
-                await Task.Delay(12_000);
+                if (attempt < 2) { await Task.Delay(5_000); }
             }
-            return await provider.GetStreams(id, season, episode);
+            return streams;
         }
 
         [Fact]
