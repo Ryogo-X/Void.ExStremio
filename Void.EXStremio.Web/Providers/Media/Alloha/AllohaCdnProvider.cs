@@ -86,6 +86,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // the title for the rest of the retry sequence so attempt 3 is a cheap no-op instead of burning
         // 3 hosts x 2 shots into an act that is dead for minutes
         static readonly TimeSpan mintDeadPark = TimeSpan.FromSeconds(4);
+        // per-IP circuit breaker: alloha's /bnsi edge reputation-scores our egress IP (a static PL
+        // residential line) and serves the 1176-byte stub to it for hours after heavy shot volume, while
+        // catalog + page GET stay open. when mint fails on ALL hosts (the whole IP is gated, not one act),
+        // stop firing entirely so the IP reputation can recover instead of being hammered; cleared on the
+        // first successful mint
+        static readonly TimeSpan ipParkWindow = TimeSpan.FromMinutes(15);
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -109,6 +115,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         readonly string CACHE_KEY_STREAMS;
         readonly string CACHE_KEY_EMPTY;
         readonly string CACHE_KEY_MINT_DEAD;
+        readonly string CACHE_KEY_IP_PARK;
 
         readonly ILogger<AllohaCdnProvider> logger;
         // session headers harvested per master uri (the master/variant/segment uris are signed for
@@ -142,6 +149,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[se]";
             CACHE_KEY_EMPTY = $"{ServiceName}:EMPTY:[id]";
             CACHE_KEY_MINT_DEAD = $"{ServiceName}:MINT_DEAD:[id]:[se]";
+            CACHE_KEY_IP_PARK = $"{ServiceName}:IP_PARK_UNTIL";
         }
 
         public bool CanGetStreams(string id) {
@@ -160,6 +168,14 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         public async Task<MediaStream[]> GetStreams(string id, int? season = null, int? episode = null, ExtendedMeta? meta = null, CancellationToken cancellationToken = default) {
             var ckEmpty = CACHE_KEY_EMPTY.Replace("[id]", id);
             if (cache.Get<bool>(ckEmpty)) { return []; }
+
+            // per-IP circuit breaker: if mint failed on all hosts recently the whole egress IP is gated
+            // by alloha's /bnsi edge - stop firing so reputation can recover instead of being hammered
+            var ipParkUntil = cache.Get<DateTimeOffset>(CACHE_KEY_IP_PARK);
+            if (ipParkUntil > DateTimeOffset.UtcNow) {
+                logger.LogInformation("Alloha: IP park active until {Until} - skipping mint for {Id}", ipParkUntil, id);
+                return [];
+            }
 
             var seKey = season.HasValue ? $"{season.Value}-{episode}" : "";
             var ckStreams = CACHE_KEY_STREAMS.Replace("[id]", id).Replace("[se]", seKey);
@@ -191,11 +207,17 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, season, episode, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
-                // park this title only - stops the suite's retry attempts from burning shots into a
-                // dead act for the park window
+                // park this title so the suite's retry attempts don't re-burn a dead act...
                 cache.Set(ckMintDead, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = mintDeadPark });
+                // ...and park the whole IP: mint failing on all hosts means the egress IP is gated
+                // fleet-wide, not one act. stop firing so reputation recovers
+                cache.Set(CACHE_KEY_IP_PARK, DateTimeOffset.UtcNow.Add(ipParkWindow),
+                    new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize });
                 return [];
             }
+            // a successful mint means the IP is not gated right now - clear any park so the next title
+            // fires immediately instead of waiting out a stale window
+            cache.Remove(CACHE_KEY_IP_PARK);
             // empty ladder from a 200 /bnsi is transient node state - do NOT cache negative, or a
             // retry within the 1-min negative ttl is swallowed and the title stays empty
             if (session.HlsSource == null || session.HlsSource.Length == 0) {
