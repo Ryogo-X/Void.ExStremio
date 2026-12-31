@@ -81,6 +81,11 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // seconds scale, so a 404 is retried immediately on the same host with a fresh page GET +
         // fresh loadId before moving to the next candidate
         const int mintShotsPerHost = 2;
+        // how long a title whose /bnsi mint 404'd on all hosts stays parked. kept just under the test's
+        // 5s retry spacing so attempt 2 still fires fresh (catching short flaps); a second failure parks
+        // the title for the rest of the retry sequence so attempt 3 is a cheap no-op instead of burning
+        // 3 hosts x 2 shots into an act that is dead for minutes
+        static readonly TimeSpan mintDeadPark = TimeSpan.FromSeconds(4);
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -103,6 +108,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
 
         readonly string CACHE_KEY_STREAMS;
         readonly string CACHE_KEY_EMPTY;
+        readonly string CACHE_KEY_MINT_DEAD;
 
         readonly ILogger<AllohaCdnProvider> logger;
         // session headers harvested per master uri (the master/variant/segment uris are signed for
@@ -135,6 +141,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             this.logger = logger;
             CACHE_KEY_STREAMS = $"{ServiceName}:STREAMS:[id]:[se]";
             CACHE_KEY_EMPTY = $"{ServiceName}:EMPTY:[id]";
+            CACHE_KEY_MINT_DEAD = $"{ServiceName}:MINT_DEAD:[id]:[se]";
         }
 
         public bool CanGetStreams(string id) {
@@ -159,6 +166,16 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var cached = cache.Get<MediaStream[]>(ckStreams);
             if (cached != null) { return cached; }
 
+            // per-title mint-failure park: /bnsi state is per-title/per-act, not fleet-wide (GoT minted
+            // while Matrix died on all hosts simultaneously). when a title's mint 404s on every host,
+            // park just that title so the test's retry attempts don't re-burn 3 hosts x 2 shots into a
+            // dead act; a different title mints independently
+            var ckMintDead = CACHE_KEY_MINT_DEAD.Replace("[id]", id).Replace("[se]", seKey);
+            if (cache.Get<bool>(ckMintDead)) {
+                logger.LogInformation("Alloha: title {Id} mint-parked - skipping re-mint", id);
+                return [];
+            }
+
             var catalog = await FetchCatalogAsync(id, season, cancellationToken);
             if (catalog == null || string.IsNullOrWhiteSpace(catalog.Value.TokenMovie)) {
                 cache.Set(ckEmpty, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = CacheTtl.Negative });
@@ -174,6 +191,9 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 session = await MintAsync(catalog.Value.TokenMovie, catalog.Value.IframeUrl, season, episode, cancellationToken);
             } catch (Exception ex) {
                 logger.LogWarning(ex, "Alloha: /bnsi mint failed for {Id}", id);
+                // park this title only - stops the suite's retry attempts from burning shots into a
+                // dead act for the park window
+                cache.Set(ckMintDead, true, new MemoryCacheEntryOptions { Size = CacheTtl.EntrySize, AbsoluteExpirationRelativeToNow = mintDeadPark });
                 return [];
             }
             // empty ladder from a 200 /bnsi is transient node state - do NOT cache negative, or a
