@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Playwright;
 using Void.EXStremio.Web.Models;
 using Void.EXStremio.Web.Providers.Media.Alloha.Models;
 using Void.EXStremio.Web.Services;
@@ -14,16 +15,20 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
     // Alloha (allplay) - kp/imdb native catalog on api.alloha.tv, streams on the userplay.live /
     // play-revers.live cdn with a 2160p ladder and per-title multi-audio (up to 17 voice-overs).
     //
-    // the whole chain is pure http over libcurl-impersonate (chrome154 fingerprint - the edge gate
-    // rejects .NET Schannel ClientHellos): api.alloha.tv -> dynamic player embed url ->
-    // GET that page -> viewporti/refToken/loadId/actId from the html -> POST /bnsi/movies/{actId}.
-    // the borth header is `{fpHex}|perm(perm(viewporti, egP), gzP)` (byte-exact match to the player
-    // bundle's gE/gg/gz shuffle of its viewporti meta tag). the gate is strict about headers
-    // (accept-language exactly `ru-RU`, same-origin sec-fetch on the xhr) and about the token
-    // matching the embed url's own `token` query param. the node flips 200/404 on identical
-    // requests within tens of seconds; spaced fresh-loadId retries catch the 200 state.
-    // /bnsi returns the hls ladder; master/variant/segment fetch carries a static
-    // `authorizations: Bearer` blob + `accepts-controls` + a regenerated borth.
+    // mint races two engines over the rotating node fleet: (a) pure http over libcurl-impersonate
+    // (chrome154 fingerprint - the edge gate rejects .NET Schannel ClientHellos): api.alloha.tv ->
+    // dynamic player embed url -> GET that page -> viewporti/refToken/loadId/actId from the html ->
+    // POST /bnsi/movies/{actId}; (b) a warm headless firefox driving the player in a wrapper iframe -
+    // the /bnsi edge gate fingerprints the full browser stack (tls + http/2) and currently rejects
+    // every libcurl-impersonate profile wholesale (measured 0/16 vs 4/4 real firefox), so the browser
+    // chain is the reliable path and curl the fast one when its reputation recovers. the borth header
+    // is `{fpHex}|perm(perm(viewporti, egP), gzP)` (byte-exact to the player bundle's gE/gg/gz
+    // shuffle of its viewporti meta tag). the gate is strict about headers (accept-language exactly
+    // `ru-RU`, same-origin sec-fetch on the xhr) and about the token matching the embed url's own
+    // `token` query param. the node flips 200/404 on identical requests within tens of seconds;
+    // spaced fresh-loadId retries catch the 200 state. /bnsi returns the hls ladder; master/variant/
+    // segment fetch carries a static `authorizations: Bearer` blob + `accepts-controls` + a
+    // regenerated borth.
     class AllohaCdnProvider : MediaProviderBase, IMediaProvider {
         // ============================================================
         // every hardcoded value - all before any method
@@ -88,10 +93,24 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         static readonly TimeSpan mintDeadPark = TimeSpan.FromSeconds(4);
         // per-IP circuit breaker: alloha's /bnsi edge reputation-scores our egress IP (a static PL
         // residential line) and serves the 1176-byte stub to it for hours after heavy shot volume, while
-        // catalog + page GET stay open. when mint fails on ALL hosts (the whole IP is gated, not one act),
-        // stop firing entirely so the IP reputation can recover instead of being hammered; cleared on the
-        // first successful mint
-        static readonly TimeSpan ipParkWindow = TimeSpan.FromMinutes(15);
+        // catalog + page GET stay open. when mint fails on ALL hosts AND the browser engine also failed
+        // (a browser 200 proves the IP is fine), stop firing entirely so the IP reputation can recover
+        // instead of being hammered; cleared on the first successful mint. kept short so one flaky
+        // title doesn't park the whole suite for a quarter hour
+        static readonly TimeSpan ipParkWindow = TimeSpan.FromMinutes(5);
+        // browser mint engine: a warm headless firefox drives the player in a real iframe (the page's
+        // own inline js kills the player on top-level navigation with a region stub) and fires the
+        // /stat + /bnsi chain itself - the edge gate fingerprints the full browser stack (tls + http/2),
+        // which libcurl-impersonate's profiles currently fail wholesale (measured 0/16 curl profiles
+        // vs 4/4 real firefox 162 on the same act within the same minute). the wrapper page is
+        // fulfilled via route interception, no local server needed. deployment note: the host needs
+        // `playwright install firefox` once (browsers are not bundled with the nuget package)
+        const string wrapperOrigin = "http://alloha-wrapper.local";
+        // the referer the proven browser iframe chain carries on the player page GET
+        const string browserReferer = "https://kinogo.media/";
+        // how long to wait for the player to init and fire /bnsi inside the iframe - heavy serial
+        // pages (8 seasons, large fileList) can need ~25s; the curl race covers a browser timeout
+        static readonly TimeSpan browserBnsiTimeout = TimeSpan.FromSeconds(28);
         // cdn host suffixes CanGetMedia matches
         const string userplaySuffix = ".userplay.live";
         const string playReversSuffix = ".play-revers.live";
@@ -124,6 +143,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         // variant/segment uris are not keyed in `sessions` (only the master uris are), so the most
         // recently minted session is the fallback: playback always follows its own GetStreams call
         volatile AllohaSession? lastSession;
+
+        // the warm headless firefox mint engine - process-wide singleton, launched lazily on the
+        // first mint that needs it, kept warm across titles (a fresh launch costs ~2-4s)
+        static IPlaywright? playwright;
+        static IBrowser? browser;
+        static readonly SemaphoreSlim browserGate = new(1, 1);
 
         // ============================================================
         // methods
@@ -344,13 +369,12 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return string.IsNullOrWhiteSpace(iframe) ? null : iframe;
         }
 
-        // pure-http mint: the catalog API's iframe host is tried first, then the stable fallback
-        // nodes (fallbackNodeOrigins), direct fire per host with one immediate retry on a 404.
-        // parse origin + token from the catalog iframe query string; GET the player page with the
-        // exact browser document headers (referer passes the iframe guard), parse
-        // viewporti/refToken/loadId/actId, then fire the one-shot /bnsi with the viewporti-derived
-        // borth and same-origin sec-fetch headers. the loadId is one-shot, so every shot uses a
-        // fresh page GET.
+        // mint entrypoint: builds the ordered candidate hosts (catalog iframe host first, then the
+        // stable fallback nodes, deduped), then races two engines over them - the pure-http curl
+        // chain (fresh page GET + one-shot loadId per host, direct fire) and the headless-firefox
+        // chain (real browser fires /stat + /bnsi itself). first 200 wins. the curl chain parses
+        // viewporti/refToken/loadId/actId from the page and fires the viewporti-derived borth; the
+        // browser chain reads the player's own /bnsi response.
         async Task<AllohaSession> MintAsync(string tokenMovie, string iframeUrl, int? season, int? episode, CancellationToken cancellationToken) {
             if (!Uri.TryCreate(iframeUrl, UriKind.Absolute, out var iframeUri)) {
                 throw new InvalidOperationException("Alloha: catalog iframe url is not absolute");
@@ -377,12 +401,169 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             var episodeParams = season.HasValue ? $"&season={season.Value}" : "";
             if (episode.HasValue) { episodeParams += $"&episode={episode.Value}"; }
 
+            // race the two engines over the same candidate list. the curl chain is the fast path
+            // when the edge fleet accepts libcurl-impersonate's fingerprint (historically ~89%
+            // first-try); the headless-firefox chain is the reliable path when it doesn't (the
+            // /bnsi gate fingerprints the full browser stack). first 200 wins, the loser is
+            // cancelled through the linked token source.
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var curlTask = MintCurlAsync(candidates, tokenMovie, episodeParams, season, episode, cts.Token);
+            var browserTask = MintBrowserAsync(candidates, tokenMovie, episodeParams, cts.Token);
+            var first = await Task.WhenAny(curlTask, browserTask);
+            AllohaSession? session = first == curlTask ? await curlTask : await browserTask;
+            if (session == null) { session = first == curlTask ? await browserTask : await curlTask; }
+            cts.Cancel();
+            if (session != null) { return session; }
+            throw new InvalidOperationException("Alloha: /bnsi never answered 200 on any candidate node (curl + browser engines)");
+        }
+
+        // the historical pure-http chain: per candidate host, fresh page GET + one-shot loadId,
+        // up to mintShotsPerHost direct-fire shots. returns null when every host 404s/flaps.
+        async Task<AllohaSession?> MintCurlAsync(List<(string Origin, string Token)> candidates, string tokenMovie,
+            string episodeParams, int? season, int? episode, CancellationToken cancellationToken) {
             foreach (var (origin, candToken) in candidates) {
+                if (cancellationToken.IsCancellationRequested) { return null; }
                 var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}{episodeParams}";
-                var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, season, episode, cancellationToken);
+                try {
+                    var session = await MintOnAsync(pageUrl, origin, candToken, allohaReferer, tokenMovie, season, episode, cancellationToken);
+                    if (session != null) { return session; }
+                } catch (HttpRequestException) {
+                    // node unreachable - move to the next candidate
+                }
+            }
+            return null;
+        }
+
+        // the browser chain: per candidate host, drive a real firefox through the player page in a
+        // wrapper iframe and read the /bnsi json the player itself fires. sequential, catalog host
+        // first - it is the context-consistent host and currently answers first-try.
+        async Task<AllohaSession?> MintBrowserAsync(List<(string Origin, string Token)> candidates, string tokenMovie,
+            string episodeParams, CancellationToken cancellationToken) {
+            foreach (var (origin, candToken) in candidates) {
+                if (cancellationToken.IsCancellationRequested) { return null; }
+                var pageUrl = $"{origin}/?token_movie={tokenMovie}&token={candToken}{episodeParams}";
+                var session = await MintViaBrowserAsync(pageUrl, origin, cancellationToken);
                 if (session != null) { return session; }
             }
-            throw new InvalidOperationException("Alloha: /bnsi never answered 200 on any candidate node");
+            return null;
+        }
+
+        // one browser mint attempt on one host: wrapper page -> iframe player page -> the browser
+        // fires /stat + /bnsi itself -> read the response. null on a regional stub (no /bnsi within
+        // the timeout), a non-200, or an empty ladder.
+        async Task<AllohaSession?> MintViaBrowserAsync(string pageUrl, string origin, CancellationToken cancellationToken) {
+            var engine = await GetBrowserAsync(cancellationToken);
+            if (engine == null) { return null; }
+
+            IBrowserContext? context = null;
+            try {
+                context = await engine.NewContextAsync(new BrowserNewContextOptions {
+                    Locale = "ru-RU",
+                    ViewportSize = new ViewportSize { Width = 1366, Height = 768 },
+                    ExtraHTTPHeaders = new Dictionary<string, string> { ["Referer"] = browserReferer },
+                });
+                var page = await context.NewPageAsync();
+
+                var tcs = new TaskCompletionSource<(int Status, string Body)>();
+                page.Response += async (_, resp) => {
+                    if (tcs.Task.IsCompleted) { return; }
+                    if (resp.Url.Contains("/bnsi", StringComparison.OrdinalIgnoreCase)) {
+                        try { tcs.TrySetResult((resp.Status, await resp.TextAsync())); }
+                        catch { tcs.TrySetResult((resp.Status, "")); }
+                    }
+                };
+                await page.RouteAsync(wrapperOrigin + "/**", async route => {
+                    await route.FulfillAsync(new RouteFulfillOptions {
+                        ContentType = "text/html; charset=utf-8",
+                        Body = $"<html><body style=\"margin:0\"><iframe src=\"{pageUrl}\" style=\"width:1366px;height:768px;border:0\"></iframe></body></html>",
+                    });
+                });
+                await page.GotoAsync(wrapperOrigin + "/", new PageGotoOptions {
+                    WaitUntil = WaitUntilState.DOMContentLoaded,
+                    Timeout = 30000,
+                });
+
+                var waitTask = tcs.Task;
+                var timeoutTask = Task.Delay(browserBnsiTimeout, cancellationToken);
+                if (await Task.WhenAny(waitTask, timeoutTask) != waitTask) {
+                    logger.LogInformation("Alloha: browser mint timeout on {Origin} - player never fired /bnsi (regional stub?)", origin);
+                    return null;
+                }
+                var (status, body) = await waitTask;
+                if (status != 200 || string.IsNullOrWhiteSpace(body)) {
+                    logger.LogInformation("Alloha: browser /bnsi -> {Status} on {Origin}", status, origin);
+                    return null;
+                }
+
+                AllohaBnsi? bnsi;
+                try {
+                    bnsi = JsonSerializer.Deserialize<AllohaBnsi>(body, JsonSerializerOptions.Web);
+                } catch (JsonException) {
+                    return null;
+                }
+                if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
+                    logger.LogInformation("Alloha: browser /bnsi 200 but empty ladder on {Origin}", origin);
+                    return null;
+                }
+
+                // bearer blob + viewporti come from the iframe's own document; fall back to a curl
+                // page GET when frame content is unavailable
+                string? html = null;
+                try {
+                    foreach (var frame in page.Frames) {
+                        if (frame.Url.StartsWith(origin, StringComparison.OrdinalIgnoreCase)) {
+                            html = await frame.ContentAsync();
+                            break;
+                        }
+                    }
+                } catch (Exception ex) {
+                    logger.LogDebug(ex, "Alloha: frame content read failed on {Origin}", origin);
+                }
+                if (string.IsNullOrWhiteSpace(html)) {
+                    try {
+                        var (pageStatus, pageBody) = CurlImpersonateClient.Request(pageUrl, DocHeaders(browserReferer));
+                        if (pageStatus == 200) { html = Encoding.UTF8.GetString(pageBody); }
+                    } catch (HttpRequestException) { }
+                }
+
+                var vp = html != null ? Regex.Match(html, "name=[\"']viewporti[\"']\\s+content=[\"']([^\"']+)[\"']").Groups[1].Value : "";
+                var bearer = html != null ? await ExtractBearerBlobAsync(html, origin, pageUrl, cancellationToken) : null;
+                var session = new AllohaSession {
+                    HlsSource = bnsi.HlsSource,
+                    Authorizations = string.IsNullOrWhiteSpace(bearer) ? null : $"Bearer {bearer}",
+                    AcceptsControls = RandomNumberGeneratorHexString(16),
+                    Referer = pageUrl,
+                    PlayerOrigin = origin,
+                    BorthHex = ResolveFpHex(origin),
+                    Viewporti = vp,
+                };
+                logger.LogInformation("Alloha: browser mint ok on {Origin} ({Tracks} tracks)", origin, bnsi.HlsSource.Length);
+                lastSession = session;
+                return session;
+            } catch (Exception ex) {
+                logger.LogWarning(ex, "Alloha: browser mint failed on {Origin}", origin);
+                return null;
+            } finally {
+                try { if (context != null) { await context.CloseAsync(); } } catch { }
+            }
+        }
+
+        // lazy warm singleton: firefox headless, launched on first need, kept for the process
+        async Task<IBrowser?> GetBrowserAsync(CancellationToken cancellationToken) {
+            if (browser != null) { return browser; }
+            await browserGate.WaitAsync(cancellationToken);
+            try {
+                if (browser != null) { return browser; }
+                playwright = await Playwright.CreateAsync();
+                browser = await playwright.Firefox.LaunchAsync(new BrowserTypeLaunchOptions { Headless = true });
+                logger.LogInformation("Alloha: headless firefox mint engine started");
+                return browser;
+            } catch (Exception ex) {
+                logger.LogWarning(ex, "Alloha: firefox launch failed - browser mint engine unavailable");
+                return null;
+            } finally {
+                browserGate.Release();
+            }
         }
 
         // exact document headers for the player page GET; referer passes the iframe guard
