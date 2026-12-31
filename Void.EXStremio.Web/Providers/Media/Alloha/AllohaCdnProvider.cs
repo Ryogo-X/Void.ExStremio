@@ -449,8 +449,13 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
         }
 
         // one browser mint attempt on one host: wrapper page -> iframe player page -> the browser
-        // fires /stat + /bnsi itself -> read the response. null on a regional stub (no /bnsi within
-        // the timeout), a non-200, or an empty ladder.
+        // fires /stat + /bnsi itself. we intercept the /bnsi request to capture its EXACT wire bytes
+        // (borth header, post body, url, all 15 headers), let it run through to get the real ladder,
+        // then replay the captured request verbatim over curl firefox160 - the edge gate validates
+        // borth byte-exact (hexpart=sha256(fingerprint join) AND an opaque per-page seg43), so the
+        // browser's own request is the only reliable seed. curl does the actual mint HTTP; the
+        // browser is a one-shot wire-byte seeder. null on a regional stub (no /bnsi within the
+        // timeout), a non-200, or an empty ladder.
         async Task<AllohaSession?> MintViaBrowserAsync(string pageUrl, string origin, CancellationToken cancellationToken) {
             var engine = await GetBrowserAsync(cancellationToken);
             if (engine == null) { return null; }
@@ -464,12 +469,25 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 });
                 var page = await context.NewPageAsync();
 
-                var tcs = new TaskCompletionSource<(int Status, string Body)>();
+                // capture the exact /bnsi request wire bytes
+                var reqTcs = new TaskCompletionSource<CapturedBnsiRequest>();
+                var respTcs = new TaskCompletionSource<(int Status, string Body)>();
+                await page.RouteAsync("**/bnsi/**", async route => {
+                    try {
+                        if (!reqTcs.Task.IsCompleted) {
+                            var req = route.Request;
+                            var hdrs = new Dictionary<string, string>();
+                            foreach (var (k, v) in req.Headers) { hdrs[k] = v; }
+                            reqTcs.TrySetResult(new CapturedBnsiRequest(req.Url, req.PostData ?? "", hdrs));
+                        }
+                    } catch { }
+                    await route.ContinueAsync();
+                });
                 page.Response += async (_, resp) => {
-                    if (tcs.Task.IsCompleted) { return; }
+                    if (respTcs.Task.IsCompleted) { return; }
                     if (resp.Url.Contains("/bnsi", StringComparison.OrdinalIgnoreCase)) {
-                        try { tcs.TrySetResult((resp.Status, await resp.TextAsync())); }
-                        catch { tcs.TrySetResult((resp.Status, "")); }
+                        try { respTcs.TrySetResult((resp.Status, await resp.TextAsync())); }
+                        catch { respTcs.TrySetResult((resp.Status, "")); }
                     }
                 };
                 await page.RouteAsync(wrapperOrigin + "/**", async route => {
@@ -483,31 +501,51 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     Timeout = 30000,
                 });
 
-                var waitTask = tcs.Task;
+                // wait for the player to fire /bnsi
+                var respTask = respTcs.Task;
                 var timeoutTask = Task.Delay(browserBnsiTimeout, cancellationToken);
-                if (await Task.WhenAny(waitTask, timeoutTask) != waitTask) {
+                if (await Task.WhenAny(respTask, timeoutTask) != respTask) {
                     logger.LogInformation("Alloha: browser mint timeout on {Origin} - player never fired /bnsi (regional stub?)", origin);
                     return null;
                 }
-                var (status, body) = await waitTask;
-                if (status != 200 || string.IsNullOrWhiteSpace(body)) {
-                    logger.LogInformation("Alloha: browser /bnsi -> {Status} on {Origin}", status, origin);
-                    return null;
+
+                // grab the captured request bytes (should be set by the route intercept)
+                CapturedBnsiRequest? captured = null;
+                if (reqTcs.Task.IsCompleted) { captured = reqTcs.Task.Result; }
+
+                // replay the exact request verbatim over curl firefox160 - the real mint HTTP
+                AllohaBnsi? bnsi = null;
+                if (captured != null) {
+                    try {
+                        var replayHeaders = new Dictionary<string, string>(captured.Headers);
+                        // ensure content-length matches the body we send
+                        replayHeaders["content-length"] = Encoding.UTF8.GetByteCount(captured.Post).ToString();
+                        var (rs, rb) = CurlImpersonateClient.Request(captured.Url, replayHeaders, captured.Post, 30, "firefox160");
+                        logger.LogInformation("Alloha: curl verbatim /bnsi replay -> {Status} on {Origin}", rs, origin);
+                        if (rs == 200 && rb.Length > 0) {
+                            bnsi = JsonSerializer.Deserialize<AllohaBnsi>(Encoding.UTF8.GetString(rb), JsonSerializerOptions.Web);
+                        }
+                    } catch (Exception ex) {
+                        logger.LogWarning(ex, "Alloha: curl verbatim replay failed on {Origin}", origin);
+                    }
                 }
 
-                AllohaBnsi? bnsi;
-                try {
-                    bnsi = JsonSerializer.Deserialize<AllohaBnsi>(body, JsonSerializerOptions.Web);
-                } catch (JsonException) {
-                    return null;
-                }
-                if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
-                    logger.LogInformation("Alloha: browser /bnsi 200 but empty ladder on {Origin}", origin);
-                    return null;
+                // fall back to the browser's own response when curl replay didn't yield a ladder
+                if (bnsi == null || bnsi.HlsSource == null || bnsi.HlsSource.Length == 0) {
+                    var (status, body) = await respTask;
+                    if (status != 200 || string.IsNullOrWhiteSpace(body)) {
+                        logger.LogInformation("Alloha: browser /bnsi -> {Status} on {Origin}", status, origin);
+                        return null;
+                    }
+                    try { bnsi = JsonSerializer.Deserialize<AllohaBnsi>(body, JsonSerializerOptions.Web); }
+                    catch (JsonException) { return null; }
+                    if (bnsi?.HlsSource == null || bnsi.HlsSource.Length == 0) {
+                        logger.LogInformation("Alloha: browser /bnsi 200 but empty ladder on {Origin}", origin);
+                        return null;
+                    }
                 }
 
-                // bearer blob + viewporti come from the iframe's own document; fall back to a curl
-                // page GET when frame content is unavailable
+                // bearer blob + viewporti come from the iframe's own document; fall back to a curl page GET
                 string? html = null;
                 try {
                     foreach (var frame in page.Frames) {
@@ -537,7 +575,7 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                     BorthHex = ResolveFpHex(origin),
                     Viewporti = vp,
                 };
-                logger.LogInformation("Alloha: browser mint ok on {Origin} ({Tracks} tracks)", origin, bnsi.HlsSource.Length);
+                logger.LogInformation("Alloha: browser-seeded curl mint ok on {Origin} ({Tracks} tracks)", origin, bnsi.HlsSource.Length);
                 lastSession = session;
                 return session;
             } catch (Exception ex) {
@@ -547,6 +585,10 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
                 try { if (context != null) { await context.CloseAsync(); } } catch { }
             }
         }
+
+        // the exact wire bytes of the browser's /bnsi request, captured via route interception for
+        // verbatim curl replay
+        record CapturedBnsiRequest(string Url, string Post, Dictionary<string, string> Headers);
 
         // lazy warm singleton: firefox headless, launched on first need, kept for the process
         async Task<IBrowser?> GetBrowserAsync(CancellationToken cancellationToken) {

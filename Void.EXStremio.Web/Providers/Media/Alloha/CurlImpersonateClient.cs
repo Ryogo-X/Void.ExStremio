@@ -44,11 +44,11 @@ namespace Void.EXStremio.Web.Providers.Media.Alloha {
             return size * nmemb;
         };
 
-        public static (int Status, byte[] Body) Request(string url, IReadOnlyDictionary<string, string> headers, string? post = null, int timeoutSeconds = 40) {
+        public static (int Status, byte[] Body) Request(string url, IReadOnlyDictionary<string, string> headers, string? post = null, int timeoutSeconds = 40, string fingerprint = "chrome154") {
             var curl = curl_easy_init();
             if (curl == IntPtr.Zero) { throw new HttpRequestException("Alloha: curl_easy_init failed"); }
             try {
-                if (curl_easy_impersonate(curl, "chrome154", 1) != 0) { throw new HttpRequestException("Alloha: curl_easy_impersonate failed"); }
+                if (curl_easy_impersonate(curl, fingerprint, 1) != 0) { throw new HttpRequestException("Alloha: curl_easy_impersonate failed"); }
                 var ms = new MemoryStream();
                 var handle = GCHandle.Alloc(ms);
                 IntPtr slist = IntPtr.Zero;
